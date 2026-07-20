@@ -36,6 +36,17 @@ enum Installer {
 
     static func run(uninstall: Bool) {
         NotchPaths.ensureStateDir()
+
+        // We're running inside the user's own terminal right now — the one moment we can tell which
+        // one they actually use. Never overwrite an explicit choice.
+        if !uninstall {
+            var config = NotchConfig.load()
+            if config.terminalApp == nil, let host = TerminalApp.detectHost() {
+                config.terminalApp = host
+                config.save()
+                print("Claude Notch: will open resumed sessions in \(TerminalApp.name(for: host)).")
+            }
+        }
         var settings = read() ?? [:]
         var hooks = settings["hooks"] as? [String: Any] ?? [:]
 

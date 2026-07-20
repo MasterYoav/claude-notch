@@ -39,6 +39,60 @@ if args.contains("--list-sessions") {
     exit(0)
 }
 
+if let i = args.firstIndex(of: "--set-terminal") {
+    var config = NotchConfig.load()
+    if i + 1 < args.count, !args[i + 1].hasPrefix("--") {
+        let wanted = args[i + 1]
+        // Accept either a bundle id or a friendly name, so `--set-terminal ghostty` works.
+        let match = TerminalApp.known.first {
+            $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+                || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+        }
+        let resolved = match?.id
+            ?? (NSWorkspace.shared.urlForApplication(withBundleIdentifier: wanted) != nil ? wanted : nil)
+        guard let resolved else {
+            print("Claude Notch: don't recognise \"\(wanted)\".")
+            print("Known: \(TerminalApp.known.map(\.name).joined(separator: ", "))")
+            print("Or pass any app's bundle identifier.")
+            exit(1)
+        }
+        config.terminalApp = resolved
+        config.save()
+        print("Claude Notch: resumed sessions will open in \(TerminalApp.name(for: resolved)).")
+    } else {
+        let current = TerminalApp.resolve(config: config)
+        print("Claude Notch: resumed sessions open in " +
+              (current.map(TerminalApp.name(for:)) ?? "the system default"))
+        print("Set one with: --set-terminal <name|bundle-id>")
+        print("Known: \(TerminalApp.known.map(\.name).joined(separator: ", "))")
+    }
+    exit(0)
+}
+
+// Diagnostic: prove which terminal a resumed session will actually land in, without starting a real
+// Claude session. Opens a window there that says so.
+if args.contains("--test-terminal") {
+    let target = TerminalApp.resolve(config: NotchConfig.load())
+    let name = target.map(TerminalApp.name(for:)) ?? "the system default"
+    let script = [
+        "#!/bin/zsh",
+        "echo 'Claude Notch: resumed sessions will open in THIS terminal.'",
+        "echo 'Expected: \(name)'",
+        "echo 'Press any key to close.'",
+        "read -k1 -s",
+    ].joined(separator: "\n")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("claude-notch-test.command")
+    try? script.write(to: url, atomically: true, encoding: .utf8)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    TerminalApp.launch(script: url, bundleID: target)
+    print("Claude Notch: opening a window in \(name)…")
+    // ⚠️ Spin the run loop — do NOT Thread.sleep. NSWorkspace.open is asynchronous and needs the
+    // run loop to make progress; blocking the main thread means the launch never happens at all,
+    // which is exactly what made this diagnostic report a false failure the first time.
+    RunLoop.main.run(until: Date().addingTimeInterval(3))
+    exit(0)
+}
+
 if args.contains("--self-test") {
     SelfTest.run()   // never returns
 }

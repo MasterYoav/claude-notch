@@ -179,6 +179,23 @@ enum SelfTest {
         check("age is compact",
               SessionEntry(id: "x", cwd: "/p", modified: Date().addingTimeInterval(-7200)).age == "2h")
 
+        print("terminal preference")
+        // An explicit choice must beat detection — otherwise --set-terminal silently does nothing
+        // whenever another terminal happens to be running.
+        var configured = NotchConfig()
+        configured.terminalApp = "com.mitchellh.ghostty"
+        check("explicit choice wins", TerminalApp.resolve(config: configured) == "com.mitchellh.ghostty")
+        // An empty string is what a hand-edited config yields; it must not be treated as a choice.
+        configured.terminalApp = ""
+        check("blank is not a choice", TerminalApp.resolve(config: configured) != "")
+        check("no duplicate bundle ids",
+              Set(TerminalApp.known.map(\.id)).count == TerminalApp.known.count)
+        check("Terminal.app is last resort",
+              TerminalApp.known.last?.id == "com.apple.Terminal")
+        check("unknown id degrades to itself", TerminalApp.name(for: "com.nope.nope") == "com.nope.nope")
+        check("known id gives a friendly name",
+              TerminalApp.name(for: "com.googlecode.iterm2") == "iTerm2")
+
         print("paths")
         // session_id lands in a file path — a traversal attempt must not escape the state directory.
         check("path traversal is neutralised",

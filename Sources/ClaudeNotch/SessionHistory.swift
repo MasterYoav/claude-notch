@@ -82,9 +82,9 @@ enum SessionHistory {
     }
 
     /// Reopen a past session. Nothing can inject into an arbitrary terminal (see TerminalBridge), so
-    /// resuming means LAUNCHING one: a throwaway `.command` script, which macOS opens in whatever
-    /// terminal the user has associated with it. That works regardless of which terminal they use —
-    /// the thing we can't do generically is type into one that's already running.
+    /// resuming means LAUNCHING one: a throwaway `.command` script, handed to the user's own
+    /// terminal (see TerminalApp). Launching works whatever terminal they use — the thing we can't
+    /// do generically is type into one that's already running.
     @discardableResult
     static func resume(_ entry: SessionEntry) -> Bool {
         let script = """
@@ -96,8 +96,7 @@ enum SessionHistory {
             .appendingPathComponent("claude-notch-resume-\(entry.id.prefix(8)).command")
         guard (try? script.write(to: url, atomically: true, encoding: .utf8)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        NSWorkspace.shared.open(url)
-        return true
+        return TerminalApp.launch(script: url, bundleID: TerminalApp.resolve(config: NotchConfig.load()))
     }
 
     /// Single-quote for the shell, escaping any embedded quote the POSIX way. Both values are

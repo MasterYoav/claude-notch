@@ -127,6 +127,33 @@ session's project name, or "Session" when there's nothing attached.
 Resuming *launches* a terminal rather than typing into one, so it works whatever terminal you use —
 launching is the part that isn't gated.
 
+#### Which terminal resume opens
+
+Opening a `.command` plainly hands it to whatever macOS registered for shell scripts, which is
+Terminal.app — so living in iTerm2 or Ghostty got you a Terminal window you never asked for. Instead
+Claude Notch picks a terminal, in this order:
+
+1. an explicit choice — `--set-terminal ghostty` (a name from the list below, or any bundle id);
+2. **the terminal you ran `--install-hooks` from**, captured at install time by walking up the
+   process tree — install from Ghostty and Ghostty is what resume uses;
+3. any known terminal that's currently running;
+4. the system default.
+
+```sh
+ClaudeNotch --set-terminal              # show what it will use
+ClaudeNotch --set-terminal ghostty      # pin one
+ClaudeNotch --test-terminal             # open a window there to prove it
+```
+
+Known for auto-detection: iTerm2, Ghostty, Warp, WezTerm, kitty, Alacritty, Hyper, Terminal.
+Detection is limited to that list on purpose — the process walk finds whatever launched the
+installer, and if you install from an editor or a chat app, handing a shell script to *that* is
+worse than falling back.
+
+Installing from inside tmux usually can't detect the terminal (the shell's parent is the tmux server,
+which isn't attached to one), so `TERM_PROGRAM` is consulted as a second opinion and
+`--set-terminal` is the reliable answer there.
+
 ### Approving from the notch
 
 Off by default. Turn it on per-tool:

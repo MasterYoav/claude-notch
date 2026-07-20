@@ -183,6 +183,11 @@ struct NotchConfig: Codable, Equatable {
     /// Consecutive holds that timed out with nobody answering. Reset by any answer.
     var unansweredHolds: Int = 0
 
+    /// Bundle id of the terminal to launch when resuming a session. Captured at install time from
+    /// whichever terminal ran the installer; `--set-terminal` overrides it. Optional so a config
+    /// written by an older build still decodes (see Session.mode for why that matters).
+    var terminalApp: String?
+
     /// After this many unanswered holds the gate switches itself off — see `Hook.gate`.
     static let holdsBeforeGivingUp = 3
 
