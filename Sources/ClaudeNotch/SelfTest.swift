@@ -271,6 +271,17 @@ enum SelfTest {
         check("the bar never fully empties at low usage",
               SessionUsage(context: 100, output: 0).fraction < 0.01)
 
+        print("menu poll cadence")
+        // The capture is a ~140ms AppleScript on iTerm (measured), so it may only poll fast when a
+        // confirmation is actually likely — otherwise an idle notch would burn it every couple of
+        // seconds forever.
+        check("fast right after a command",
+              SessionStore.menuPollInterval(expectingConfirmation: true, menuShowing: false) == 1.2)
+        check("fast while a dialog is up",
+              SessionStore.menuPollInterval(expectingConfirmation: false, menuShowing: true) == 1.2)
+        check("lazy when idle with nothing expected",
+              SessionStore.menuPollInterval(expectingConfirmation: false, menuShowing: false) == 8.0)
+
         print("session cost")
         // Cost sums every turn priced by THAT turn's model — a session that switches models mustn't
         // be flat-rated. Two turns: 1M output on Opus ($75) + 1M output on Haiku ($4) = $79.

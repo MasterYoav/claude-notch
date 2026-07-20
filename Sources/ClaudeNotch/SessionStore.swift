@@ -76,9 +76,10 @@ final class SessionStore {
     /// the options render as buttons.
     private(set) var menu: TUIMenu?
     private var menuPollTask: Task<Void, Never>?
-    /// The last moment anything happened (a phase change, a command from the notch). The menu poll
-    /// runs fast just after activity — that's when a dialog appears — then backs off.
-    private var lastActivity = Date()
+    /// When the notch last SENT a slash command — the one moment a confirmation dialog is genuinely
+    /// likely to appear. The screen capture is a ~140ms AppleScript on iTerm (measured), so it polls
+    /// fast only in the short window after a command (or while a dialog is up) and slowly otherwise.
+    private var lastCommandAt = Date.distantPast
 
     /// The tool call currently held at the gate — this is what puts Approve/Deny on the notch.
     /// Suppressed while a notice is up so a flash can't sit on top of the buttons, and once we've
@@ -293,7 +294,6 @@ final class SessionStore {
     private func setPhase(_ next: NotchPhase) {
         phase = next
         phaseToken &+= 1
-        lastActivity = Date()
         if next != .hidden { notice = nil }
         if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
         if next == .hidden || next == .typing { autoPeek = false }
@@ -372,14 +372,29 @@ final class SessionStore {
     /// is the only signal. SMART polling, not a constant tail: capture only while the session is
     /// QUIET — a dialog can only be sitting there waiting for the user then — never while Claude
     /// works (hooks own that), and back off once the session has been quiet a while.
+    /// How long after a notch-sent command to keep polling fast for its confirmation dialog. A
+    /// confirmation appears within a second; 30s is generous slack.
+    static let confirmationWindow: Double = 30
+
+    /// The capture cadence, as a pure function so the self-test pins it. Fast (1.2s) only when a
+    /// confirmation is expected or one is already on screen; otherwise a lazy 8s — enough to catch a
+    /// dialog typed straight into the terminal without paying ~140ms of AppleScript every couple of
+    /// seconds through every idle stretch.
+    nonisolated static func menuPollInterval(expectingConfirmation: Bool, menuShowing: Bool) -> Double {
+        expectingConfirmation || menuShowing ? 1.2 : 8.0
+    }
+
     private func pollMenus() {
         menuPollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                // ponytail: 1.2s while activity is fresh, 5s after 90s of quiet. Retune here if a
-                // dialog feels slow to surface or the poll feels heavy.
-                let fresh = Date().timeIntervalSince(self.lastActivity) < 90
-                try? await Task.sleep(for: .seconds(fresh ? 1.2 : 5.0))
+                // Fast only when a confirmation is likely (just sent a command, or one is already
+                // showing); slow otherwise, since the capture is a ~140ms AppleScript on iTerm and a
+                // spontaneous terminal-typed dialog can wait a few seconds to surface.
+                let expecting = Date().timeIntervalSince(self.lastCommandAt) < Self.confirmationWindow
+                let interval = Self.menuPollInterval(expectingConfirmation: expecting,
+                                                     menuShowing: self.menu != nil)
+                try? await Task.sleep(for: .seconds(interval))
                 await self.scanForMenu()
             }
         }
@@ -575,7 +590,7 @@ final class SessionStore {
 
     private func runCommand(_ command: String, note: String) {
         guard let active, active.hasTTY else { flash("needs a terminal session"); return }
-        lastActivity = Date()   // a command often summons a confirmation — poll fast for it
+        lastCommandAt = Date()   // a command often summons a confirmation — poll fast for it now
         switch TerminalBridge.send(command, to: active, route: route) {
         case .sent:      flash(note)
         case .noTTY:     flash("needs a terminal session")
