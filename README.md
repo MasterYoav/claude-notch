@@ -1,16 +1,34 @@
+<div align="center">
+<img src="docs/icon.png" width="120" alt="Claude Notch">
+
 # Claude Notch
 
-Keep an eye on your Claude Code session from the notch.
+**Watch and steer your Claude Code sessions from the notch.**
 
-The notch glows **orange** while Claude works, **red** when it needs you, **green** when it's done,
-then retracts back into the bezel. The light drifts slowly around the rim like smoke rather than
-sitting still. Hover it to expand: the live status line and a STOP button while Claude is working, an
-input box and SEND when it isn't. The Claude mark on the left takes you to the session.
+</div>
 
-Turn on approvals and a held tool call shows **Approve / Deny** buttons under the message when you
-hover — answer it without leaving what you're doing.
+The notch glows while Claude works, turns red when it needs you, green when it's done, then retracts
+into the bezel. Press it to see what Claude is doing, stop it, send a follow-up, switch model or
+permission mode, or jump to another session.
 
-<!-- screenshots: drop them in docs/ and link here -->
+<img src="docs/compact.png" width="100%" alt="The notch glowing while Claude works">
+
+Resting state: just the light around the cutout. Press it and it opens up.
+
+<img src="docs/working.png" width="100%" alt="Expanded, showing the current tool call and a stop button">
+
+---
+
+## Requirements
+
+| | |
+|---|---|
+| **macOS** | 14 or newer |
+| **Claude Code** | any recent version |
+| **Dependencies** | **none** — the app links only against frameworks that ship with macOS |
+| **Optional** | [`tmux`](#which-terminals-work), if your terminal is *not* iTerm2 or Terminal.app |
+
+Universal binary — Apple Silicon and Intel. Xcode is only needed to *build* it, never to run it.
 
 ## Install
 
@@ -18,185 +36,168 @@ hover — answer it without leaving what you're doing.
 curl -fsSL https://raw.githubusercontent.com/MasterYoav/claude-notch/main/install.sh | sh
 ```
 
-Universal (Apple Silicon + Intel), macOS 14+. The script downloads the latest release, verifies its
-SHA-256, installs to `/Applications`, adds the hooks, and launches. Read it first — it's short, and
-[it's right here](install.sh).
+That downloads the latest release, verifies its SHA-256, installs to `/Applications`, adds the hooks
+Claude Code needs, and launches. [Read the script first](install.sh) — it's short and that's the
+point of one you can read.
 
-> **This build is ad-hoc signed, not notarized.** Notarizing needs a paid Apple developer account, so
-> macOS refuses to open the app once it's been downloaded. The installer strips the quarantine
-> attribute to get around that, which is a real Gatekeeper bypass: you're trusting it because you can
-> read the source, not because Apple vouched for it. `CLAUDE_NOTCH_NO_HOOKS=1` installs the app
-> without touching `settings.json`.
+Then **restart any Claude Code sessions that were already running** — hooks are read at session
+start, so existing sessions won't report anything until they restart.
 
-### Dependencies
+<details>
+<summary><b>What it changes on your machine</b></summary>
 
-**None.** The app links only against frameworks that ship with macOS (`otool -L` shows nothing
-outside `/System` and `/usr/lib/swift`), so there's no runtime to install and Xcode isn't needed to
-*run* it — only to build it.
+- `/Applications/ClaudeNotch.app` — the app.
+- `~/.claude/settings.json` — adds six hooks. A timestamped backup is written first
+  (`settings.json.notch-backup-<time>`), any hooks you already have are left alone, and
+  `--uninstall-hooks` removes only ours.
+- `~/.claude/claude-notch/` — its own config and one small file per live session.
+- Removes the download quarantine flag from the app (see below).
 
-The one thing worth having is **tmux**, and only for what it unlocks: it's the only way to type into
-a Claude Code session running in Ghostty, Warp, Zed, VS Code or anything else without a scripting
-interface. iTerm2 and Terminal.app are driven directly. The installer notices and offers.
+`CLAUDE_NOTCH_NO_HOOKS=1` installs the app without touching `settings.json`.
 
-```sh
-brew install tmux
-```
+</details>
 
-### Installing without an Apple developer account
+### ⚠️ It isn't notarized
 
-Notarizing needs a paid account, so an unsigned app has three routes. All three end up in the same
-place; they differ only in who you're trusting.
+Notarizing requires a paid Apple developer account, so macOS refuses to open this app once it's been
+downloaded. There are three ways around that. They end in the same place and differ only in **who
+you're trusting**:
 
 | | Effort | Gatekeeper |
 |---|---|---|
-| `curl … \| sh` | one command | script strips the quarantine flag — a bypass |
-| Download + right-click → **Open** | four steps | macOS's own "I trust this" path, no bypass |
-| Build from source | needs Xcode CLT | never involved — nothing is downloaded |
+| `curl … \| sh` above | one command | the script strips the quarantine flag — **a bypass** |
+| Download + right-click → **Open** | four steps | macOS's own "I trust this" path — **no bypass** |
+| Build from source | needs Xcode | never involved — nothing is downloaded |
 
-The middle one is the honest default if you're wary of piping a script to a shell: grab
-`ClaudeNotch.zip` from [Releases](https://github.com/MasterYoav/claude-notch/releases), unzip, drag
-to `/Applications`, then **right-click → Open** and confirm once. macOS remembers the choice. Then:
+If piping a script into your shell makes you uneasy, use the middle one: grab `ClaudeNotch.zip` from
+[Releases](https://github.com/MasterYoav/claude-notch/releases), unzip it, drag it to
+`/Applications`, then **right-click the app → Open** and confirm once. macOS remembers. Then:
 
 ```sh
 /Applications/ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks
 ```
 
-### Or build it yourself
+### Build from source
 
 ```sh
 git clone https://github.com/MasterYoav/claude-notch && cd claude-notch
-./build.sh                                                    # → ClaudeNotch.app (compiles the icon)
-./ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks  # wires ~/.claude/settings.json
+./build.sh                                                    # → ClaudeNotch.app
+./ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks
 open ClaudeNotch.app
 ```
 
-Nothing is downloaded and no quarantine bit is ever set, so Gatekeeper never comes into it.
+Needs the Xcode command line tools (`xcode-select --install`). Nothing is downloaded, so Gatekeeper
+never enters into it.
 
-`--install-hooks` backs `settings.json` up first (`settings.json.notch-backup-<timestamp>`), leaves
-every other hook alone, and can be undone with `--uninstall-hooks`. Restart any Claude Code sessions
-that were already running — hooks are read at session start.
+### Launching at login
 
-To launch it at login: System Settings → General → Login Items → add `ClaudeNotch.app`.
+System Settings → General → Login Items → **+** → `ClaudeNotch.app`.
 
-Requires macOS 14+. A Mac without a notch gets the same overlay as a pill under the menu bar.
+### Uninstalling
 
-The app icon is `ClaudeNotch.icon`, an Icon Composer document. `build.sh` compiles it with `actool`,
-which emits both a modern `Assets.car` and a legacy `.icns` so the icon still resolves on systems
-older than the one it was authored for. Two things actool is silently fussy about, both found the
-hard way: the `.icon` must be passed **directly** (not placed inside an `.xcassets`), and
-`--minimum-deployment-target` must be **26.0** regardless of the app's own `LSMinimumSystemVersion` —
-below that it reports success and produces no files at all. Building without the `.icon` present is
-fine; you just get no icon.
-
-## How it works
-
-```
-claude ──hooks──► ClaudeNotch --hook <Event> ──► ~/.claude/claude-notch/<session>.json
-                                                          │ (directory watch)
-                       SIGINT / AppleScript ◄── the app ──┘
+```sh
+/Applications/ClaudeNotch.app/Contents/MacOS/ClaudeNotch --uninstall-hooks
+rm -rf /Applications/ClaudeNotch.app ~/.claude/claude-notch
 ```
 
-Claude Code's hooks report what's happening; each writes one small JSON file per session (one file
-each, so concurrent sessions can't race). The app watches that directory and picks one session to
-speak for.
+Right-click the notch to quit the app — it has no Dock icon or menu bar, so that's the way out.
 
-**With several sessions running**, the notch **sticks** to the one it's showing until that session
-goes quiet, then moves on — otherwise "most recently updated" would flip on every tool call and STOP
-would land on whichever project happened to be showing at the instant you clicked. While more than
-one session is live the notch names the project on the right, so you always know what STOP and SEND
-are aimed at. A session holding an approval jumps the queue: it's blocking on you.
+---
 
-| Hook | Notch |
-|---|---|
-| `SessionStart` | records the session's pid + tty |
-| `UserPromptSubmit` | orange — *Thinking* |
-| `PreToolUse` | orange — *Reading `src/foo.swift`*, *Running `npm test`*, … |
-| `Notification` | red when `permission_prompt` / `agent_needs_input`; an `idle_prompt` just goes quiet |
-| `Stop` | green ✓, then retracts — also where a queued message gets delivered |
-| `SessionEnd` | clears the session |
+## What it does
 
-**STOP** sends `SIGINT` to the `claude` process — exactly what ⌃C does — so it works for every
-session, including ones running in the Claude desktop app.
+**Glow states.** Orange while Claude works, red when it's waiting on you, green when it finishes,
+then it retracts. The light drifts around the rim rather than sitting still.
 
-### Sending
+**The status line** shows the current tool call — *Reading `foo.swift`*, *Running `npm test`*,
+*Searching …* — with a **stop** button that sends `SIGINT`, exactly what ⌃C does.
 
-**In a terminal**, the notch finds the iTerm2 or Terminal.app tab whose `tty` matches the session's
-and types the line into it (macOS asks for Automation permission the first time). Other terminals
-(Ghostty, Warp, VS Code) aren't supported yet — they'd need the same tty→tab lookup through their own
-scripting interface.
+**Approve or deny tool calls** without leaving what you're doing (opt-in — see below):
 
-**In the Claude desktop app** there is no tty and no local port to talk to, so nothing can type into
-it directly. What works instead: while Claude is *still working*, a message you send is **queued**,
-and the `Stop` hook hands it over the moment Claude finishes — the one point where Claude Code will
-accept new input from a hook. So "type a follow-up while it works" works everywhere; "interrupt an
-already-idle desktop session" does not, and the notch tells you so rather than swallowing it.
+<img src="docs/approve.png" width="100%" alt="A held Bash call with Deny and Approve buttons">
 
-### Which terminals work
+**Model, reasoning and permission mode** for the live session, in one drawer:
 
-There is **no universal way to type into a terminal emulator on macOS.** The one mechanism that
-would be — `TIOCSTI`, which injects straight into a tty's line discipline and doesn't care which
-emulator owns it — is blocked by the kernel (`EPERM`, even for a tty you own). So input can only go
-through whatever control channel each terminal chooses to expose, and most expose none at all.
+<img src="docs/model.png" width="100%" alt="Model picker with a reasoning slider and permission mode">
 
-Claude Notch therefore resolves a **route** per session, by tty, in this order:
+**Recent sessions** — pick one to resume it in a new terminal window:
+
+<img src="docs/sessions.png" width="100%" alt="Recent sessions with project names and paths">
+
+**Several sessions at once?** The notch sticks to one until it goes quiet rather than flipping
+between them on every tool call, and names the project on the right so you always know what stop and
+send are aimed at. A session waiting on an approval jumps the queue.
+
+---
+
+## Which terminals work
+
+Everything that *reads* Claude's state — the glow, the status line, stop, approvals — works
+everywhere, including Claude Code running inside the Claude desktop app.
+
+Everything that means **typing at Claude** needs a way into the terminal, and there is no universal
+one on macOS. The mechanism that would be (`TIOCSTI`, which injects into a tty regardless of
+emulator) is blocked by the kernel. So input goes through whatever each terminal chooses to expose —
+and most expose nothing.
 
 | Route | Send a message | Permission mode | Works in |
 |---|---|---|---|
 | **tmux** | ✅ | ✅ | **any terminal** — Ghostty, Warp, Zed, VS Code, Alacritty, kitty… |
 | iTerm2 | ✅ | ✅ | iTerm2 |
 | Terminal.app | ✅ | ❌ | Terminal.app |
-| none | ❌ | ❌ | everything else |
+| — | ❌ | ❌ | everything else |
 
-**If your terminal isn't iTerm2 or Terminal.app, run Claude Code inside tmux** and everything works:
+**If your terminal isn't iTerm2 or Terminal.app, run Claude Code inside tmux:**
 
 ```sh
-tmux new -s work            # then run claude inside it, in any terminal you like
+brew install tmux
+tmux new -s work        # then run claude in here, from whatever terminal you like
 ```
 
-tmux is the recommended route regardless — it's the only one that survives changing terminals, and
-`tmux send-keys` delivers both text and raw keys. Ghostty, Warp and Zed have no scripting interface
-for sending input to a running session, so without tmux the notch can still show status and stop the
-run, but not type into it. Permission mode additionally needs a keystroke with no trailing Return,
-which Terminal.app's `do script` cannot produce.
+tmux is worth it regardless — it's the only route that survives changing terminals, and it's the one
+that can deliver raw keys, which permission-mode switching needs. Terminal.app can't do that at all
+(`do script` always appends Return), so mode is disabled there.
 
-### Model, reasoning, mode and sessions
+**In the Claude desktop app** there's no tty and no local port, so nothing can type into it. What
+does work: while Claude is *still working*, a message you send is queued and handed over the moment
+it finishes. An already-idle desktop session can't be reached, and the notch says so rather than
+swallowing your message.
 
-The input row carries two controls, each opening a drawer:
+---
 
-**Model** — the models, a **reasoning slider** beneath them, and the **permission mode** below that.
-One control, because effort and mode only mean something relative to the session they apply to. What
-each does was established against a live Claude Code session, not from the docs:
+## Model, reasoning, mode and sessions
 
-| Control | Mechanism |
+The **model** pill opens a drawer with the models, a reasoning slider, and permission mode — one
+control, since all three describe the same session. They drive the live session by typing into its
+terminal, so they grey out when there's no way in.
+
+| Control | How |
 |---|---|
 | Model | `/model <name>` |
 | Reasoning | `/effort <level>` |
 | Permission mode | Shift-Tab cycle |
 
-`/permission-mode` does not exist — Claude Code answers "Unknown command" — so mode rides the TUI's
-Shift-Tab cycle (`manual → accept edits → plan → auto`). Because it's a *cycle*, reaching a specific
-mode means stepping (target − current) times, which relies on knowing the current one. That comes
-from the hooks. It refuses to move at all from an unknown mode rather than risk landing you in
-`auto`. Model and reasoning also persist as your default for new sessions — that's Claude Code's own
-behaviour.
+There is no `/permission-mode` command — Claude Code answers *"Unknown command"* — so mode rides the
+TUI's Shift-Tab cycle (`manual → accept edits → plan → auto`). Because it's a cycle, reaching a
+specific mode means stepping to it, which relies on knowing the current one; that comes from the
+hooks. It refuses to move from an unknown mode rather than risk landing you in `auto`.
 
-**Session** — recent sessions, newest first, with the project and its path. Picking one resumes it
-via `claude --resume` in a newly launched terminal. The button is labelled with the connected
-session's project name, or "Session" when there's nothing attached.
+Model and reasoning also persist as your default for new sessions — that's Claude Code's behaviour,
+not something Claude Notch adds.
 
-Resuming *launches* a terminal rather than typing into one, so it works whatever terminal you use —
-launching is the part that isn't gated.
+The **session** pill lists recent sessions and resumes one via `claude --resume` in a new terminal
+window. It's labelled with the connected project's name.
 
-#### Which terminal resume opens
+<details>
+<summary><b>Which terminal resume opens</b></summary>
 
-Opening a `.command` plainly hands it to whatever macOS registered for shell scripts, which is
-Terminal.app — so living in iTerm2 or Ghostty got you a Terminal window you never asked for. Instead
-Claude Notch picks a terminal, in this order:
+Opening a `.command` file plainly hands it to whatever macOS registered for shell scripts — usually
+Terminal.app — so living in iTerm2 or Ghostty got you a window you never asked for. Instead Claude
+Notch picks, in order:
 
-1. an explicit choice — `--set-terminal ghostty` (a name from the list below, or any bundle id);
-2. **the terminal you ran `--install-hooks` from**, captured at install time by walking up the
-   process tree — install from Ghostty and Ghostty is what resume uses;
-3. any known terminal that's currently running;
+1. an explicit `--set-terminal` choice;
+2. **the terminal you ran `--install-hooks` from**, captured at install time;
+3. any known terminal that's running;
 4. the system default.
 
 ```sh
@@ -205,64 +206,103 @@ ClaudeNotch --set-terminal ghostty      # pin one
 ClaudeNotch --test-terminal             # open a window there to prove it
 ```
 
-Known for auto-detection: iTerm2, Ghostty, Warp, WezTerm, kitty, Alacritty, Hyper, Terminal.
-Detection is limited to that list on purpose — the process walk finds whatever launched the
-installer, and if you install from an editor or a chat app, handing a shell script to *that* is
-worse than falling back.
+Known: iTerm2, Ghostty, Warp, WezTerm, kitty, Alacritty, Hyper, Terminal. Detection is limited to
+that list on purpose — it finds whatever launched the installer, and if that's an editor or a chat
+app, handing it a shell script is worse than falling back. Installing from inside tmux can't detect
+the terminal (the shell's parent is the tmux server), so `--set-terminal` is the answer there.
 
-Installing from inside tmux usually can't detect the terminal (the shell's parent is the tmux server,
-which isn't attached to one), so `TERM_PROGRAM` is consulted as a second opinion and
-`--set-terminal` is the reliable answer there.
+</details>
 
-### Approving from the notch
+---
 
-Off by default. Turn it on per-tool:
+## Approving tool calls from the notch
+
+**Off by default.** Turn it on per-tool:
 
 ```sh
-ClaudeNotch --enable-approvals Bash,Write,Edit    # or no argument for a sensible default set
+ClaudeNotch --enable-approvals Bash,Write,Edit
 ClaudeNotch --disable-approvals
 ```
 
-A listed tool is **held** by the PreToolUse hook — the notch turns red, and hovering reveals
-Approve / Deny. The hook process itself is the pause, so this works in the desktop app too.
+A listed tool is held by the `PreToolUse` hook — the notch turns red, and pressing it reveals
+**Approve / Deny**. The hook process itself is the pause, so this works in the desktop app too.
 
 > ### ⚠️ Read this before enabling
 >
-> **The gate cannot tell whether Claude Code would have prompted at all.** That decision is made
-> *after* PreToolUse hooks return, so a listed tool is held unconditionally — including calls that
-> your allow-rules would have waved straight through, and including sessions that prompt for nothing.
+> **The gate can't tell whether Claude Code would have prompted at all.** That's decided *after*
+> `PreToolUse` hooks return, so a listed tool is held unconditionally — including calls your
+> allow-rules would have waved straight through, and sessions that prompt for nothing.
 >
 > In a session where everything is auto-approved, every listed call therefore stops and waits for a
-> click you have no reason to make, with nothing on screen explaining the stall. This is not
-> hypothetical — enabling it for `Bash` wedged a live session on 2026-07-20, which is why the
-> guardrails below exist:
+> click you have no reason to make, with nothing on screen explaining the stall. That is not
+> hypothetical: enabling it for `Bash` wedged a live session during development, which is why these
+> guardrails exist:
 >
 > - a `permission_mode` that never prompts (`bypassPermissions`, `dontAsk`, `plan`) is skipped, and
->   so is an **absent** mode — assuming "default" was the original bug;
+>   so is an **absent** one;
 > - nothing is held unless the overlay is actually running;
-> - `approvalTimeout` defaults to a short **20s**, and a timeout returns **`defer`**, never `deny` —
->   Claude Code then prompts exactly as it would without Claude Notch;
-> - after **3** unanswered holds the gate **switches itself off** rather than keep taxing every call.
+> - `approvalTimeout` is a short **20s**, and a timeout returns `defer`, never `deny` — Claude Code
+>   then prompts exactly as it would without Claude Notch;
+> - after **3** unanswered holds the gate switches itself off.
 >
-> Keep the list short, and prefer tools you genuinely get prompted for. If a session starts feeling
-> sluggish, `--disable-approvals` is the first thing to try.
+> Keep the list short and prefer tools you genuinely get prompted for. If a session feels sluggish,
+> `--disable-approvals` is the first thing to try.
 
-**If the app isn't running, nothing is held.** The gate first checks an advisory `flock` the app
-holds for its lifetime — no overlay, no gate, and the call goes straight through to the normal
-permission flow in ~20ms. The kernel releases that lock however the app dies (quit, crash, `kill -9`),
-so a dead app can never leave gated calls stalling behind a UI that isn't there.
+Settings live in `~/.claude/claude-notch/config.json`.
 
-Settings live in `~/.claude/claude-notch/config.json` (`approveTools`, `approvalTimeout`).
+---
+
+## Troubleshooting
+
+**The notch never lights up.** Hooks are read at session start — restart your Claude Code session.
+Check they're installed with `grep ClaudeNotch ~/.claude/settings.json`, and that the app is running
+(it has no Dock icon; `pgrep -f ClaudeNotch`).
+
+**Stop does nothing.** The session needs to have been started *after* the hooks were installed —
+that's when its process id is recorded. Restart it.
+
+**Send says "that session has no terminal".** It's a Claude desktop session, or one whose terminal
+isn't reachable. Run Claude Code in tmux — see [Which terminals work](#which-terminals-work).
+
+**"ClaudeNotch is damaged / can't be opened."** The quarantine flag is still set. Either
+`xattr -dr com.apple.quarantine /Applications/ClaudeNotch.app`, or right-click the app → Open.
+
+**Everything feels slow after enabling approvals.** That's the gate holding calls. Run
+`ClaudeNotch --disable-approvals`.
+
+**I can't quit it.** Right-click the notch.
+
+---
+
+## How it works
+
+```
+claude ──hooks──► ClaudeNotch --hook <Event> ──► ~/.claude/claude-notch/<session>.json
+                                                          │ (directory watch)
+                     SIGINT / tmux / AppleScript ◄── app ──┘
+```
+
+Claude Code's hooks report what's happening; each writes one small JSON file per session, so
+concurrent sessions can't race each other. The app watches that directory.
+
+| Hook | Notch |
+|---|---|
+| `SessionStart` | records the session's pid + tty |
+| `UserPromptSubmit` | orange — *Thinking* |
+| `PreToolUse` | orange — the current tool call; also where approvals are held |
+| `Notification` | red for `permission_prompt` / `agent_needs_input`; `idle_prompt` goes quiet |
+| `Stop` | green ✓, then retracts; also delivers a queued message |
+| `SessionEnd` | clears the session |
 
 ## Development
 
 ```sh
 swift build
-./.build/debug/ClaudeNotch --self-test    # escaping, settings surgery, tool captions, paths
+./.build/debug/ClaudeNotch --self-test    # escaping, settings surgery, routes, session picking…
 ```
 
-To try it without touching your real config, point it at a throwaway directory — both the app and the
-hook honour `CLAUDE_CONFIG_DIR`:
+Point it at a throwaway config to avoid touching your own — both the app and the hook honour
+`CLAUDE_CONFIG_DIR`:
 
 ```sh
 export CLAUDE_CONFIG_DIR=/tmp/fake-claude
@@ -272,10 +312,25 @@ echo '{"session_id":"demo","tool_name":"Read","tool_input":{"file_path":"/a/b.sw
 ```
 
 The window and animation code can only really be judged on a physical bezel — `swift build` proves it
-compiles, not that it looks right. `NotchView.swift` carries SwiftUI previews for the static states.
+compiles, not that it looks right.
+
+Releases: `./release.sh v0.1.2` builds universal, packs with `ditto`, checksums, and publishes.
+
+<details>
+<summary><b>The app icon</b></summary>
+
+`ClaudeNotch.icon` is an Icon Composer document and has to be **compiled**, not copied. `build.sh`
+runs `actool` over it, emitting both a modern `Assets.car` and a legacy `.icns`. Two things actool is
+silently fussy about: the `.icon` must be passed **directly** (inside an `.xcassets` it compiles to
+an empty catalog), and `--minimum-deployment-target` must be **26.0** regardless of the app's own
+`LSMinimumSystemVersion` — below that it reports success and produces nothing.
+
+</details>
 
 ## License
 
-**AGPL-3.0.** The notch overlay is derived from [Sentient OS](https://github.com/Sentient-OS-Labs/sentient-os)
-(AGPL-3.0), so Claude Notch inherits that license — see [NOTICE](NOTICE) for exactly what came from
-where. Unofficial; not affiliated with Anthropic.
+**AGPL-3.0.** The notch overlay is derived from
+[Sentient OS](https://github.com/Sentient-OS-Labs/sentient-os) (AGPL-3.0), so Claude Notch inherits
+that license — see [NOTICE](NOTICE) for exactly what came from where.
+
+Unofficial. Not affiliated with, or endorsed by, Anthropic.

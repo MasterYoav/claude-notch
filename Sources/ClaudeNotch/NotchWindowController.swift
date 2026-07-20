@@ -294,7 +294,12 @@ final class NotchWindowController {
         // Moving off an expanded panel closes it back to compact. The panel is large and the
         // silhouette test carries hysteresis, so leaving it is always deliberate — and this way an
         // open panel can never be left stranded over the user's work.
-        if store.expanded, store.phase != .typing, !over { store.collapse() }
+        // CLAUDE_NOTCH_DEMO pins the panel open so the documentation screenshots don't depend on
+        // where the cursor happens to be. Never set in normal use.
+        if store.expanded, store.phase != .typing, !over,
+           ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO"] == nil {
+            store.collapse()
+        }
 
         if panel.ignoresMouseEvents == receive { panel.ignoresMouseEvents = !receive }
     }
