@@ -105,9 +105,10 @@ final class NotchWindowController {
             // Resolve to a Bool inside the isolated block — never hand the (non-Sendable) NSEvent
             // across the isolation boundary.
             let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let self, self.store.phase == .typing else { return false }
-                self.store.dismissTyping()
-                return true
+                guard let self else { return false }
+                if self.store.phase == .typing { self.store.dismissTyping(); return true }
+                if self.store.expanded { self.store.collapse(); return true }
+                return false
             }
             return handled ? nil : event                      // swallow it when we acted
         }
@@ -255,10 +256,14 @@ final class NotchWindowController {
         let over = cursorNearNotch() && cursorOverSilhouette()
         let receive = interactive && over
 
-        // While the notch is OPEN, hover is just "is the cursor on it" — that's what reveals the
-        // approval buttons. No window choreography here: unlike the idle swell (which has to summon
-        // the panel), the window is already up, so the poll alone can own the flag.
+        // While the notch is OPEN, hover is just "is the cursor on it". No window choreography
+        // here: unlike the idle swell (which has to summon the panel), the window is already up, so
+        // the poll alone can own the flag.
         if store.phase != .hidden, store.hovering != over { store.setHovering(over) }
+        // Moving off an expanded panel closes it back to compact. The panel is large and the
+        // silhouette test carries hysteresis, so leaving it is always deliberate — and this way an
+        // open panel can never be left stranded over the user's work.
+        if store.expanded, store.phase != .typing, !over { store.collapse() }
 
         if panel.ignoresMouseEvents == receive { panel.ignoresMouseEvents = !receive }
     }
@@ -267,9 +272,11 @@ final class NotchWindowController {
     /// path test.
     private func cursorOverSilhouette() -> Bool {
         guard let screen = Self.activeScreen() else { return false }
-        let hoverIdle = hovering && store.phase == .hidden
-        let s = hoverIdle ? metrics.hoverSize
-                          : metrics.size(for: store.phase, showingButtons: store.showsApprovalButtons)
+        let compact = store.phase != .hidden && store.phase != .typing && !store.expanded
+        let swell = (hovering && store.phase == .hidden) || (store.hovering && compact)
+        let s = swell ? metrics.hoverSize
+                      : metrics.size(for: store.phase, expanded: store.expanded,
+                                     showingButtons: store.showsApprovalButtons)
         let p = NSEvent.mouseLocation                        // origin bottom-left
         let localX = p.x - (screen.frame.midX - s.width / 2)
         let depthFromTop = screen.frame.maxY - p.y           // 0 at the bezel, increasing downward
@@ -278,7 +285,7 @@ final class NotchWindowController {
         let slack: CGFloat = store.hovering ? 4 : 0
         guard localX >= -slack, localX <= s.width + slack,
               depthFromTop >= 0, depthFromTop <= s.height + slack else { return false }
-        let radii = hoverIdle ? metrics.hoverRadii : metrics.radii(for: store.phase)
+        let radii = swell ? metrics.hoverRadii : metrics.radii(for: store.phase, expanded: store.expanded)
         // ⚠️ Clamp 2pt INTO the shape at BOTH ends: `contains` excludes boundary points, so at depth 0
         // (cursor slammed against the bezel) the top edge went click-dead, and at the bottom edge the
         // same exclusion would drop the cursor mid-gesture. The screen edge IS part of the notch —

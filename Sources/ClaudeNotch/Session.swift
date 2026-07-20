@@ -59,6 +59,17 @@ struct Session: Codable, Equatable, Identifiable {
     var updated: TimeInterval
     /// Set only while a tool call is held at the gate — this is what puts buttons on the notch.
     var ask: Ask? = nil
+    /// Claude Code's live permission mode, straight from the hook payload — so the mode selector
+    /// shows what the session is ACTUALLY in rather than what settings.json defaults to.
+    ///
+    /// ⚠️ OPTIONAL ON PURPOSE. A default value does NOT make a Codable property optional — the
+    /// synthesized decoder still demands the key, so declaring this as a plain `String` made every
+    /// session file written by an older build fail to decode, and those sessions silently vanished
+    /// from the notch. Every field added here from now on must be Optional for the same reason.
+    var mode: String?
+
+    /// The permission mode to display, falling back for files that predate the field.
+    var permissionMode: String { mode ?? "default" }
 
     var hasTTY: Bool { !tty.isEmpty }
 

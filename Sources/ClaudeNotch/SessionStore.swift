@@ -29,6 +29,10 @@ final class SessionStore {
     private(set) var notice: String?
     /// The cursor is over the idle notch — the shell swells (see NotchView).
     private(set) var hovering = false
+    /// The full panel is open. While Claude is working the notch RESTS compact — just the glow
+    /// around the real cutout — and only a press opens the status line, STOP and the buttons.
+    /// Leaving the notch closes it again, so it can never be left stuck open.
+    private(set) var expanded = false
 
     var status: Status { notice.map { Status(verb: "", detail: $0) } ?? active?.status ?? Status() }
 
@@ -39,13 +43,21 @@ final class SessionStore {
     /// Whether the notch is currently grown to fit the approval row. The window controller needs
     /// this too — its cursor hit-test runs against the live silhouette, so it has to agree with
     /// what's actually drawn or the buttons would sit in a click-dead strip.
-    var showsApprovalButtons: Bool { pendingAsk != nil && hovering && phase == .blocked }
+    /// Buttons need the panel open — compact is glow-only by definition.
+    var showsApprovalButtons: Bool { pendingAsk != nil && expanded && phase == .blocked }
 
     /// Bumped on every phase change; a delayed transition only fires if it still holds the latest
     /// token, so a slow "retract after done" can never clobber a newer run that started meanwhile.
     private var phaseToken = 0
     /// The session the notch has committed to. Held until it stops being busy — see `reload`.
     private var stickyID: String?
+    /// Finishes we've already played the green flourish for, as "id@updated".
+    ///
+    /// "done" is an EVENT, but the hook leaves it sitting in the session file as a resting state —
+    /// so without this, every later reload (a hover, dismissing the field, a sibling session
+    /// updating) re-reads "done" and replays the flourish. The notch flashed green every time it
+    /// collapsed. The timestamp is part of the key so the NEXT finish still celebrates.
+    private var flourished: Set<String> = []
     private var watcher: DispatchSourceFileSystemObject?
     private var dirFD: CInt = -1
 
@@ -96,9 +108,25 @@ final class SessionStore {
         let next = Self.pick(live, sticky: stickyID)
         stickyID = next?.phase.isBusy == true ? next?.id : nil
 
+        // Forget receipts for sessions that are gone, so the set can't grow without bound.
+        let liveReceipts = Set(live.map(Self.receipt))
+        flourished.formIntersection(liveReceipts)
+
         active = next
         guard phase != .typing else { return }   // don't yank the field out from under the user
-        apply(next?.phase ?? .hidden)
+
+        // A finish we've already celebrated is just an idle session — don't flash green again.
+        var resolved = next?.phase ?? .hidden
+        if let next, resolved == .done {
+            if flourished.contains(Self.receipt(next)) { resolved = .hidden }
+            else { flourished.insert(Self.receipt(next)) }
+        }
+        apply(resolved)
+    }
+
+    /// Identifies one particular finish: the session AND the moment it finished.
+    private nonisolated static func receipt(_ session: Session) -> String {
+        "\(session.id)@\(session.updated)"
     }
 
     /// Which session the notch speaks for. Pure and static so the self-test asserts the REAL rule
@@ -134,6 +162,7 @@ final class SessionStore {
         phase = next
         phaseToken &+= 1
         if next != .hidden { notice = nil }
+        if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
     }
 
     private func hide(after seconds: Double) {
@@ -171,17 +200,74 @@ final class SessionStore {
         flash(approved ? "approved" : "denied")
     }
 
-    /// Clicking the idle notch opens the input field. While a run is in flight the notch is already
-    /// showing it — a click there does nothing (STOP and the mark are the controls).
+    /// Pressing the notch. Idle → the input field. Busy → open the full panel from compact.
     func notchClicked() {
-        guard phase == .hidden else { return }
-        setPhase(.typing)
+        if phase == .hidden { setPhase(.typing) } else { expanded = true }
     }
 
     func dismissTyping() {
         guard phase == .typing else { return }
         setPhase(.hidden)
         reload()   // a run may have started while the field was open
+    }
+
+    /// Back to compact. Called when the cursor leaves the open panel, on Esc, and whenever the
+    /// notch goes away — an expanded panel must never outlive what it was showing.
+    func collapse() { expanded = false }
+
+    // MARK: Model / effort / mode
+
+    /// Can the selectors do anything? They drive the session by typing into its terminal, so a
+    /// session without one gets them disabled rather than silently doing nothing.
+    var canSteer: Bool { active?.hasTTY == true }
+
+    /// Model and effort aren't reported by any hook, so the displayed value comes from
+    /// settings.json — which is exactly where Claude Code saves them when `/model` or `/effort`
+    /// runs, so it tracks. Re-read per access; it's a small file and this is only read while the
+    /// panel is open. Permission mode is different — that DOES come from the hooks.
+    var currentModel: String { Self.settingsValue("model", default: "opus") }
+    var currentEffort: String { Self.settingsValue("effortLevel", default: "high") }
+
+    private nonisolated static func settingsValue(_ key: String, default fallback: String) -> String {
+        guard let data = try? Data(contentsOf: NotchPaths.settings),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = object[key] as? String
+        else { return fallback }
+        // settings.json carries full ids like "claude-fable-5[1m]"; the menu speaks in short names.
+        let short = Picker.models.first { raw.localizedCaseInsensitiveContains($0.value) }
+        return short?.value ?? raw
+    }
+
+    func setModel(_ value: String) { runCommand("/model \(value)", note: "model → \(value)") }
+    func setEffort(_ value: String) { runCommand("/effort \(value)", note: "effort → \(value)") }
+
+    /// Permission mode has no command — Claude Code only exposes it as a Shift-Tab CYCLE — so
+    /// getting to a specific mode means pressing the right number of times from where we are.
+    /// If we don't know the current mode we do nothing: cycling blind could land the session in
+    /// `auto`, which is not a mode to end up in by accident.
+    func setMode(_ value: String) {
+        guard let active, active.hasTTY else { flash("needs a terminal session"); return }
+        guard let steps = Picker.cycleSteps(from: active.permissionMode, to: value) else {
+            flash("can’t tell the current mode")
+            return
+        }
+        guard steps > 0 else { return }
+        switch TerminalBridge.sendKeys(TerminalBridge.shiftTab, to: active, repeated: steps) {
+        case .sent:      flash("mode → \(value)")
+        case .noTTY:     flash("needs a terminal session")
+        case .notFound:  flash("couldn’t find its terminal window")
+        case .failed(let reason): flash(reason)
+        }
+    }
+
+    private func runCommand(_ command: String, note: String) {
+        guard let active, active.hasTTY else { flash("needs a terminal session"); return }
+        switch TerminalBridge.send(command, to: active) {
+        case .sent:      flash(note)
+        case .noTTY:     flash("needs a terminal session")
+        case .notFound:  flash("couldn’t find its terminal window")
+        case .failed(let reason): flash(reason)
+        }
     }
 
     /// The left-hand mark: jump to wherever this session actually lives.

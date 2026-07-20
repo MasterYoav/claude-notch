@@ -87,6 +87,52 @@ enum TerminalBridge {
         }
     }
 
+    // MARK: Raw keystrokes (no Return)
+
+    /// Send a key sequence WITHOUT a trailing newline — needed for Shift-Tab, which is how Claude
+    /// Code cycles permission mode (there is no `/permission-mode` command; verified 2026-07-20).
+    ///
+    /// iTerm2 ONLY. Terminal.app's `do script` always appends Return, which would submit the
+    /// sequence as a prompt instead of delivering it as a keypress, so it isn't attempted there.
+    @discardableResult
+    static func sendKeys(_ sequence: String, to session: Session, repeated: Int = 1) -> SendResult {
+        guard session.hasTTY else { return .noTTY }
+        guard repeated > 0 else { return .sent }
+
+        let script = """
+        set theTTY to "\(escaped(session.tty))"
+        set theKeys to "\(escaped(sequence))"
+
+        if application id "com.googlecode.iterm2" is running then
+            tell application id "com.googlecode.iterm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if tty of s is theTTY then
+                                repeat \(repeated) times
+                                    tell s to write text theKeys newline NO
+                                    delay 0.12
+                                end repeat
+                                return "sent"
+                            end if
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+        end if
+
+        return "notfound"
+        """
+
+        switch runScript(script) {
+        case .success(let result): return result == "sent" ? .sent : .notFound
+        case .failure(let error):  return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Shift-Tab. Claude Code's TUI reads this as "cycle permission mode".
+    static let shiftTab = "\u{1B}[Z"
+
     // MARK: Focus — "take me to the session"
 
     /// Bring the session's terminal tab forward. With no tty there's no tab to raise, so we activate

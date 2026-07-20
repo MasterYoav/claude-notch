@@ -51,15 +51,27 @@ struct NotchMetrics: Equatable {
         return (top: max(r - 4, 0), bottom: r)
     }
 
+    /// The resting shape while Claude works: the hardware cutout itself, plus a hair of cover.
+    /// `auxiliaryTopLeftArea` reports a touch shallower than the real black cutout, so without the
+    /// cover the hardware lip peeks out below the shell.
+    var compactSize: CGSize {
+        let base = hardwareNotch ?? CGSize(width: baseWidth, height: baseHeight)
+        return CGSize(width: base.width, height: base.height + notchBottomCover)
+    }
+    var notchBottomCover: CGFloat { 2 }
+
     /// `showingButtons` grows the notch DOWN to make room for the approval row — the caption stays
     /// exactly where it was so the message doesn't jump when the buttons appear under it.
-    func size(for phase: NotchPhase, showingButtons: Bool = false) -> CGSize {
+    func size(for phase: NotchPhase, expanded: Bool = true, showingButtons: Bool = false) -> CGSize {
         switch phase {
         case .hidden:
             // Retract target: the EXACT hardware cutout, so the black shell merges into the real
             // notch and then orders out invisibly. A physical "suck back in", never a fade.
             return hardwareNotch ?? CGSize(width: baseWidth, height: baseHeight)
         case .working, .blocked, .done:
+            // Compact: sized to the real cutout, so the shell is invisible against it and all you
+            // see is the coloured light around the notch.
+            guard expanded else { return compactSize }
             let buttons = showingButtons ? buttonRowHeight : 0
             return CGSize(width: expandedWidth, height: baseHeight + captionHeight + buttons + bottomPad)
         case .typing:
@@ -67,15 +79,15 @@ struct NotchMetrics: Equatable {
         }
     }
 
-    func radii(for phase: NotchPhase) -> (top: CGFloat, bottom: CGFloat) {
-        switch phase {
-        case .hidden:
-            // macOS's own notch radius, so the collapse lands exactly on the physical cutout.
-            let r = baseHeight / 3
-            return (top: max(r - 4, 0), bottom: r)
-        default:
-            return (top: 8, bottom: min(max(size(for: phase).height * 0.24, 8), 18))
-        }
+    func radii(for phase: NotchPhase, expanded: Bool = true) -> (top: CGFloat, bottom: CGFloat) {
+        // The genuine notch radius — used for the collapse target AND for compact, so the resting
+        // shell traces the physical cutout exactly instead of sitting proud of it.
+        let real = baseHeight / 3
+        let genuine = (top: max(real - 4, 0), bottom: real)
+        if phase == .hidden { return genuine }
+        if phase != .typing, !expanded { return genuine }        // compact traces the cutout too
+        let h = size(for: phase, expanded: expanded).height
+        return (top: 8, bottom: min(max(h * 0.24, 8), 18))
     }
 
     static let preview = NotchMetrics(hardwareNotch: CGSize(width: 200, height: 37))
@@ -95,6 +107,13 @@ struct NotchView: View {
                      // Only when there's something to disambiguate — with one session the project
                      // name is noise, and the notch has very little room to spend on noise.
                      project: store.liveCount > 1 ? store.active?.project : nil,
+                     expanded: store.expanded,
+                     model: store.currentModel,
+                     effort: store.currentEffort,
+                     mode: store.active?.permissionMode ?? "default",
+                     onPickModel: store.canSteer ? { store.setModel($0) } : nil,
+                     onPickEffort: store.canSteer ? { store.setEffort($0) } : nil,
+                     onPickMode: store.canSteer ? { store.setMode($0) } : nil,
                      metrics: metrics,
                      onStop: { store.stop() },
                      onSubmit: { store.submit($0) },
@@ -114,6 +133,15 @@ struct NotchContent: View {
     var ask: Ask? = nil
     /// Set only when more than one session is live — names which one STOP and SEND would hit.
     var project: String? = nil
+    /// The full panel is open. False = compact: the cutout-sized shell and its glow, nothing else.
+    var expanded: Bool = true
+    /// Live values for the selectors, and nil handlers when there's no terminal to steer.
+    var model: String = "opus"
+    var effort: String = "high"
+    var mode: String = "default"
+    var onPickModel: ((String) -> Void)? = nil
+    var onPickEffort: ((String) -> Void)? = nil
+    var onPickMode: ((String) -> Void)? = nil
     let metrics: NotchMetrics
     var onStop: () -> Void = {}
     var onSubmit: (String) -> Void = { _ in }
@@ -126,13 +154,16 @@ struct NotchContent: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        let hoverIdle = hovering && phase == .hidden
-        // The buttons are a hover reveal, not a permanent fixture: a held call shows its message on
-        // its own, and only leaning in with the cursor offers to answer it. Keeps the resting notch
-        // as small as every other state.
-        let showButtons = ask != nil && hovering && phase == .blocked
-        let size  = hoverIdle ? metrics.hoverSize  : metrics.size(for: phase, showingButtons: showButtons)
-        let radii = hoverIdle ? metrics.hoverRadii : metrics.radii(for: phase)
+        // Compact is the resting state while Claude works — the shell sits exactly on the physical
+        // cutout, so only the coloured light reads. Hovering it swells slightly (the same "press
+        // me" affordance the idle notch uses); pressing opens the panel.
+        let compact = phase != .hidden && phase != .typing && !expanded
+        let swell = hovering && (phase == .hidden || compact)
+        let showButtons = ask != nil && expanded && phase == .blocked
+        let size  = swell ? metrics.hoverSize
+                          : metrics.size(for: phase, expanded: expanded, showingButtons: showButtons)
+        let radii = swell ? metrics.hoverRadii
+                          : metrics.radii(for: phase, expanded: expanded)
         let visible = phase != .hidden
 
         ZStack(alignment: .top) {
@@ -142,7 +173,7 @@ struct NotchContent: View {
             NotchShape(topCornerRadius: radii.top, bottomCornerRadius: radii.bottom)
                 .fill(.black)
                 .shadow(color: .black.opacity(0.55), radius: 9, y: 3)
-                .opacity(visible || hoverIdle ? 1 : 0)
+                .opacity(visible || swell ? 1 : 0)
                 .allowsHitTesting(false)
 
             // Three layers make the light read as thick and lit rather than as an outline: a wide
@@ -158,21 +189,23 @@ struct NotchContent: View {
                 // this generous contentShape. The window gate keeps it from over-claiming.
                 .contentShape(Rectangle().inset(by: -4))
                 .onTapGesture(perform: onNotchClick)
-                .allowsHitTesting(hoverIdle)
+                // Pressable whenever the notch is resting — that press is what opens the panel.
+                .allowsHitTesting(phase == .hidden || compact)
 
             glow(radii, lineWidth: 3, blur: 0.6, strength: 1.0)    // crisp bright rim, over the fill
 
             content(size: size)
-                .opacity(visible ? 1 : 0)
+                .opacity(visible && !compact ? 1 : 0)
                 .clipShape(NotchShape(topCornerRadius: radii.top, bottomCornerRadius: radii.bottom))
         }
         .frame(width: size.width, height: size.height)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(a11yLabel)
-        .scaleEffect(visible || hoverIdle ? 1 : 0.94, anchor: .top)
+        .scaleEffect(visible || swell ? 1 : 0.94, anchor: .top)
         .opacity(shellOpacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(morph, value: phase)
+        .animation(morph, value: expanded)
         .animation(hoverMorph, value: hovering)
         .onChange(of: phase) { _, next in
             if next == .typing {
@@ -204,7 +237,25 @@ struct NotchContent: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ClaudeMark(size: metrics.controlSlot, phase: phase, onTap: onReveal)
-                Spacer(minLength: metrics.centerGap)
+                // The selectors ride the camera band either side of the notch's centre: model to
+                // the left of the camera, effort + mode to its right. Only in the input state —
+                // while Claude is mid-run, changing them would be a lever you can't see the effect
+                // of, and the row belongs to the status line.
+                if phase == .typing {
+                    SelectorPill(title: "Model", options: Picker.models,
+                                 current: model, onPick: onPickModel)
+                        .padding(.leading, 8)
+                }
+                Spacer(minLength: phase == .typing ? 8 : metrics.centerGap)
+                if phase == .typing {
+                    HStack(spacing: 6) {
+                        SelectorPill(title: "Effort", options: Picker.efforts,
+                                     current: effort, onPick: onPickEffort)
+                        SelectorPill(title: "Permission mode", options: Picker.modes,
+                                     current: mode, onPick: onPickMode)
+                    }
+                    .padding(.trailing, 8)
+                }
                 rightControl
                     .frame(width: metrics.controlSlot, height: metrics.controlSlot)
                     .id(phase == .typing ? 1 : 0)          // send ⇄ stop cross-fades

@@ -37,6 +37,7 @@ enum Hook {
             pid: 0, tty: "", updated: 0)
 
         if let cwd = payload["cwd"] as? String { session.cwd = cwd }
+        if let mode = payload["permission_mode"] as? String { session.mode = mode }
 
         switch event {
         case "SessionStart":

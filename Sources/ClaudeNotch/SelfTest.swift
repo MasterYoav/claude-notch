@@ -122,6 +122,32 @@ enum SelfTest {
         check("a held approval preempts the sticky",
               SessionStore.pick([alpha, holding], sticky: "alpha")?.id == "gamma")
 
+        print("forward compatibility")
+        // A default value does NOT make a Codable property optional — the synthesized decoder still
+        // requires the key. Adding a non-optional field therefore breaks every session file an older
+        // build wrote, and those sessions vanish from the notch. This is the regression guard.
+        let oldFile = """
+        {"id":"x","state":"working","status":{"verb":"Reading","detail":"a.swift"},
+         "cwd":"/p","pid":0,"tty":"","updated":1.0}
+        """
+        let decoded = try? JSONDecoder().decode(Session.self, from: Data(oldFile.utf8))
+        check("a session file from an older build still decodes", decoded != nil)
+        check("a missing field falls back sanely", decoded?.permissionMode == "default")
+
+        print("mode cycling")
+        // Permission mode is a CYCLE, so reaching a target is arithmetic — off-by-one here silently
+        // puts the session in the wrong mode, and one of those modes is `auto`.
+        check("no move when already there", Picker.cycleSteps(from: "default", to: "default") == 0)
+        check("forward one", Picker.cycleSteps(from: "default", to: "acceptEdits") == 1)
+        check("wraps around the end", Picker.cycleSteps(from: "auto", to: "default") == 1)
+        check("longest way round is 3", Picker.cycleSteps(from: "acceptEdits", to: "default") == 3)
+        // Guessing from an unknown mode could land the user in `auto` by accident.
+        check("unknown current refuses to guess", Picker.cycleSteps(from: "???", to: "plan") == nil)
+        check("unknown target refuses to guess", Picker.cycleSteps(from: "plan", to: "???") == nil)
+        check("every step stays in range",
+              Picker.modes.allSatisfy { a in Picker.modes.allSatisfy { b in
+                  (Picker.cycleSteps(from: a.value, to: b.value) ?? -1) < Picker.modes.count } })
+
         print("paths")
         // session_id lands in a file path — a traversal attempt must not escape the state directory.
         check("path traversal is neutralised",

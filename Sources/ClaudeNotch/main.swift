@@ -20,6 +20,18 @@ if let i = args.firstIndex(of: "--hook") {
     Hook.run(event: i + 1 < args.count ? args[i + 1] : "")   // never returns
 }
 
+// Debug: drive the REAL TerminalBridge against a live session, so send behaviour is verified
+// through the same code path the notch uses rather than a hand-copied script.
+if let i = args.firstIndex(of: "--send"), i + 2 < args.count {
+    let id = args[i + 1], text = args[i + 2]
+    guard let data = try? Data(contentsOf: NotchPaths.file(for: id)),
+          let session = try? JSONDecoder().decode(Session.self, from: data) else {
+        print("no such session: \(id)\n  looked at: \(NotchPaths.file(for: id).path)\n  exists: \(FileManager.default.fileExists(atPath: NotchPaths.file(for: id).path))"); exit(1)
+    }
+    print("tty=\(session.tty) -> \(TerminalBridge.send(text, to: session))")
+    exit(0)
+}
+
 if args.contains("--self-test") {
     SelfTest.run()   // never returns
 }
@@ -82,6 +94,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // behind. Claimed after the window controller starts, and the fd is held for the process's
         // whole life — the kernel drops it however we exit, so there's nothing to clean up.
         lockFD = NotchPaths.claimAppLock()
+
+        // Debug affordance: open a state directly so the layout can be photographed without a
+        // click (computer-use can't target an LSUIElement app). Drives the real code path.
+        if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO"] == "typing" {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                store.notchClicked()
+            }
+        }
 
         if !Installer.isInstalled {
             FileHandle.standardError.write(Data("""
