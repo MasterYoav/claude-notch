@@ -110,6 +110,41 @@ else
   "$APP_DIR/Contents/MacOS/ClaudeNotch" --install-hooks 2>&1 | sed 's/^/  /'
 fi
 
+# --- the one optional dependency ---------------------------------------------
+
+# The app itself has NO runtime dependencies — it links only against frameworks that ship with
+# macOS. tmux is the one thing worth having, and only for what it unlocks: it's the only way to type
+# into a session running in Ghostty, Warp, Zed, VS Code or anything else without a scripting
+# interface. iTerm2 and Terminal.app are driven directly and don't need it.
+TERMINAL="$("$APP_DIR/Contents/MacOS/ClaudeNotch" --set-terminal 2>/dev/null | head -1 | sed 's/^Claude Notch: resumed sessions open in //')"
+[ -n "$TERMINAL" ] && say "Terminal: $TERMINAL"
+
+if ! command -v tmux >/dev/null 2>&1; then
+  case "$TERMINAL" in
+    iTerm2|Terminal)
+      say "tmux isn't installed — not needed for $TERMINAL, but it's the only way to reach"
+      say "  sessions in Ghostty, Warp, Zed and friends. brew install tmux"
+      ;;
+    *)
+      printf '\n  tmux is not installed.\n'
+      printf '  Without it, Claude Notch can show status and stop runs in %s, but it\n' "${TERMINAL:-your terminal}"
+      printf '  cannot type into a session there — no terminal but iTerm2 and Terminal.app\n'
+      printf '  exposes a way in. Running Claude Code inside tmux fixes that everywhere.\n\n'
+      if command -v brew >/dev/null 2>&1 && [ -r /dev/tty ]; then
+        # Prompt on /dev/tty, not stdin — stdin is the script itself under `curl | sh`.
+        printf '  Install tmux with Homebrew now? [y/N] '
+        read -r reply < /dev/tty || reply=n
+        case "$reply" in
+          [yY]*) brew install tmux && say "tmux installed" ;;
+          *)     say "Skipped. Later: brew install tmux" ;;
+        esac
+      else
+        say "Install it with: brew install tmux"
+      fi
+      ;;
+  esac
+fi
+
 # --- go ----------------------------------------------------------------------
 
 open "$APP_DIR" || true

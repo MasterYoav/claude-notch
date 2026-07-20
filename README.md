@@ -28,6 +28,39 @@ SHA-256, installs to `/Applications`, adds the hooks, and launches. Read it firs
 > read the source, not because Apple vouched for it. `CLAUDE_NOTCH_NO_HOOKS=1` installs the app
 > without touching `settings.json`.
 
+### Dependencies
+
+**None.** The app links only against frameworks that ship with macOS (`otool -L` shows nothing
+outside `/System` and `/usr/lib/swift`), so there's no runtime to install and Xcode isn't needed to
+*run* it — only to build it.
+
+The one thing worth having is **tmux**, and only for what it unlocks: it's the only way to type into
+a Claude Code session running in Ghostty, Warp, Zed, VS Code or anything else without a scripting
+interface. iTerm2 and Terminal.app are driven directly. The installer notices and offers.
+
+```sh
+brew install tmux
+```
+
+### Installing without an Apple developer account
+
+Notarizing needs a paid account, so an unsigned app has three routes. All three end up in the same
+place; they differ only in who you're trusting.
+
+| | Effort | Gatekeeper |
+|---|---|---|
+| `curl … \| sh` | one command | script strips the quarantine flag — a bypass |
+| Download + right-click → **Open** | four steps | macOS's own "I trust this" path, no bypass |
+| Build from source | needs Xcode CLT | never involved — nothing is downloaded |
+
+The middle one is the honest default if you're wary of piping a script to a shell: grab
+`ClaudeNotch.zip` from [Releases](https://github.com/MasterYoav/claude-notch/releases), unzip, drag
+to `/Applications`, then **right-click → Open** and confirm once. macOS remembers the choice. Then:
+
+```sh
+/Applications/ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks
+```
+
 ### Or build it yourself
 
 ```sh
