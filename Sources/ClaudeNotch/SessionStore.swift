@@ -25,6 +25,9 @@ final class SessionStore {
     /// How many live sessions there are. Above one, the notch names the project it's showing —
     /// otherwise STOP and the input box would be aimed at something the user can't identify.
     private(set) var liveCount: Int = 0
+    /// Every live session, attention-sorted (see `order`) — the sessions drawer's top half. The
+    /// notch still SPEAKS for one session (`active`); this is the overview of all of them.
+    private(set) var liveSessions: [Session] = []
     /// A transient one-liner that overrides the caption (e.g. "no terminal to send to").
     private(set) var notice: String?
     /// The cursor is over the idle notch — the shell swells (see NotchView).
@@ -33,28 +36,65 @@ final class SessionStore {
     /// around the real cutout — and only a press opens the status line, STOP and the buttons.
     /// Leaving the notch closes it again, so it can never be left stuck open.
     private(set) var expanded = false
+    /// The notch auto-opened to announce a new attention event (a permission ask, a finish) with no
+    /// hover — vibe-notch's "notification slides out". A timed flag: it reads exactly like a
+    /// hover-peek in the view, then retracts on its own. Lives here (not view state) because the
+    /// window controller hit-tests the live silhouette and has to know the notch grew.
+    private(set) var autoPeek = false
+    private var autoPeekToken = 0
     /// The model/reasoning drawer is open, growing the notch. Lives HERE rather than as view state
     /// because the window controller hit-tests against the live silhouette — if it didn't know the
     /// notch had grown, the whole drawer would be click-dead.
     /// Which drawer is open under the input field. Only ever one — two open at once would push the
     /// notch halfway down the screen.
-    enum Drawer { case none, model, sessions }
+    enum Drawer { case none, model, sessions, settings }
     private(set) var drawer: Drawer = .none
     /// Snapshotted when the sessions drawer opens: scanning transcripts touches the disk, so it must
     /// not happen on every render.
     private(set) var recentSessions: [SessionEntry] = []
 
-    var status: Status { notice.map { Status(verb: "", detail: $0) } ?? active?.status ?? Status() }
+    var status: Status {
+        if let notice { return Status(verb: "", detail: notice) }
+        if let menu { return Status(verb: "Choose", detail: menu.question) }
+        return active?.status ?? Status()
+    }
+
+    /// A numbered choice dialog scraped off the terminal screen (a `/model` confirmation and its
+    /// kin fire NO hook — see TUIMenu). While one is up it owns the notch: phase reads blocked and
+    /// the options render as buttons.
+    private(set) var menu: TUIMenu?
+    private var menuPollTask: Task<Void, Never>?
+    /// The last moment anything happened (a phase change, a command from the notch). The menu poll
+    /// runs fast just after activity — that's when a dialog appears — then backs off.
+    private var lastActivity = Date()
 
     /// The tool call currently held at the gate — this is what puts Approve/Deny on the notch.
-    /// Suppressed while a notice is up so a flash can't sit on top of the buttons.
-    var pendingAsk: Ask? { notice == nil ? active?.liveAsk : nil }
+    /// Suppressed while a notice is up so a flash can't sit on top of the buttons, and once we've
+    /// answered it: a prompt-kind ask isn't cleared by any hook, so its file lingers until Claude's
+    /// next event — `dismissedAskID` keeps the answered buttons from re-appearing in that window.
+    var pendingAsk: Ask? {
+        guard notice == nil, let ask = active?.liveAsk, ask.id != dismissedAskID else { return nil }
+        return ask
+    }
+    /// The last ask we answered, held so its stale file doesn't re-offer buttons before a hook clears it.
+    private var dismissedAskID: String?
 
     /// Whether the notch is currently grown to fit the approval row. The window controller needs
     /// this too — its cursor hit-test runs against the live silhouette, so it has to agree with
     /// what's actually drawn or the buttons would sit in a click-dead strip.
-    /// Buttons need the panel open — compact is glow-only by definition.
-    var showsApprovalButtons: Bool { pendingAsk != nil && expanded && phase == .blocked }
+    /// Buttons appear once the notch is showing its caption — either hovered open (the peek) or
+    /// clicked into the full panel. Compact-at-rest is glow-only by definition.
+    /// The full text a blocked notch is showing. The view and the window's silhouette hit-test must
+    /// agree on its wrapped HEIGHT, so both derive it from this one string.
+    var blockedMessage: String? {
+        guard phase == .blocked else { return nil }
+        let joined = [status.verb, status.detail].filter { !$0.isEmpty }.joined(separator: "  ")
+        return joined.isEmpty ? nil : joined
+    }
+
+    var showsApprovalButtons: Bool {
+        (pendingAsk != nil || menu != nil) && (hovering || autoPeek || expanded) && phase == .blocked
+    }
 
     /// Bumped on every phase change; a delayed transition only fires if it still holds the latest
     /// token, so a slow "retract after done" can never clobber a newer run that started meanwhile.
@@ -77,6 +117,7 @@ final class SessionStore {
         NotchPaths.ensureStateDir()
         reload()
         watch()
+        pollMenus()
     }
 
     private func watch() {
@@ -114,6 +155,7 @@ final class SessionStore {
         }
 
         liveCount = live.count
+        liveSessions = Self.order(live)
 
         let next = Self.pick(live, sticky: stickyID)
         stickyID = next?.phase.isBusy == true ? next?.id : nil
@@ -123,7 +165,13 @@ final class SessionStore {
         flourished.formIntersection(liveReceipts)
 
         active = next
-        guard phase != .typing else { return }   // don't yank the field out from under the user
+        // Don't yank the field out from under the user — UNLESS a session is holding a live prompt
+        // that needs them. A permission/elicitation choice is exactly the thing the input field must
+        // yield to (and it's how a model change made FROM the notch surfaces its confirmation).
+        if phase == .typing, next?.liveAsk == nil { return }
+        // A scraped menu owns the phase until it leaves the screen — the session files know nothing
+        // of it, so re-deriving from them here would collapse the notch mid-choice.
+        if menu != nil { return }
 
         // A finish we've already celebrated is just an idle session — don't flash green again.
         var resolved = next?.phase ?? .hidden
@@ -159,6 +207,21 @@ final class SessionStore {
         }.first
     }
 
+    /// The drawer's sort: whoever needs a human first. A held ask outranks everything (it's
+    /// blocking), then blocked, then working, then the idle rest — newest first within a rank.
+    /// Static and pure so the self-test asserts the real rule.
+    nonisolated static func order(_ live: [Session]) -> [Session] {
+        func rank(_ s: Session) -> Int {
+            if s.liveAsk != nil { return 0 }
+            switch s.phase {
+            case .blocked: return 1
+            case .working: return 2
+            default:       return 3
+            }
+        }
+        return live.sorted { rank($0) != rank($1) ? rank($0) < rank($1) : $0.updated > $1.updated }
+    }
+
     // MARK: Phase transitions
 
     private func apply(_ next: NotchPhase) {
@@ -166,13 +229,32 @@ final class SessionStore {
         setPhase(next)
         // `done` is a flourish, not a resting state: hold the green tick, then retract.
         if next == .done { hide(after: 2.0) }
+        // Announce the event by popping open on its own — a permission ask stays out long enough to
+        // read and click; a finish just flashes its caption alongside the green retract.
+        if next == .blocked { popOpen(for: 10) }
+        else if next == .done { popOpen(for: 2) }
+    }
+
+    /// Auto-open the notch for `seconds`, then retract — unless a newer pop or a phase change has
+    /// superseded this one (the token guards that, like `hide`).
+    private func popOpen(for seconds: Double) {
+        autoPeek = true
+        autoPeekToken &+= 1
+        let token = autoPeekToken
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self, self.autoPeekToken == token else { return }
+            self.autoPeek = false
+        }
     }
 
     private func setPhase(_ next: NotchPhase) {
         phase = next
         phaseToken &+= 1
+        lastActivity = Date()
         if next != .hidden { notice = nil }
         if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
+        if next == .hidden || next == .typing { autoPeek = false }
         if next != .typing { drawer = .none }
     }
 
@@ -204,11 +286,115 @@ final class SessionStore {
 
     /// Answer a held tool call. The hook is sitting in a poll loop waiting for exactly this file;
     /// the id goes with it so a reply can never be applied to a different call than the one shown.
-    func answer(_ ask: Ask, approved: Bool) {
-        guard let active else { return }
+    /// `in:` targets a session other than the active one — the drawer's inline ✓/✕ on a sibling.
+    func answer(_ ask: Ask, approved: Bool, in session: Session? = nil) {
+        guard let target = session ?? active else { return }
+        dismissedAskID = ask.id
+        autoPeek = false          // the user took over — let the popup retract
+        autoPeekToken &+= 1
+        // The cached route only fits the ACTIVE session; a sibling resolves its own.
+        let targetRoute = target.id == active?.id ? route : TerminalBridge.route(for: target)
+        // A prompt-kind ask is a live TUI choice, not a gated tool call — answer it with a keystroke
+        // into the terminal rather than a Reply file that only the (long-gone) blocking hook reads.
+        if ask.isPrompt {
+            switch TerminalBridge.answerPrompt(approved: approved, to: target, route: targetRoute) {
+            case .sent:      flash(approved ? "approved" : "denied")
+            case .noTTY:     flash("needs a terminal session")
+            case .notFound:  flash(approved ? "couldn’t reach its terminal"
+                                            : "can’t deny here — answer in the terminal")
+            case .failed(let reason): flash(reason)
+            }
+            return
+        }
         guard let data = try? JSONEncoder().encode(Reply(id: ask.id, approved: approved)) else { return }
-        try? data.write(to: NotchPaths.reply(for: active.id), options: .atomic)
+        try? data.write(to: NotchPaths.reply(for: target.id), options: .atomic)
         flash(approved ? "approved" : "denied")
+    }
+
+    /// Raise a specific session's terminal — the drawer row's click. If the session has no
+    /// terminal (desktop-app session), open one in the background via `claude --resume` so
+    /// shell wrappers like headroom stay alive rather than opening the Claude desktop app.
+    func focus(_ session: Session) {
+        if session.hasTTY {
+            TerminalBridge.focus(session)
+        } else {
+            let entry = SessionEntry(id: session.id, cwd: session.cwd,
+                                     modified: Date(timeIntervalSince1970: session.updated))
+            _ = SessionHistory.resume(entry)
+        }
+    }
+
+    // MARK: TUI menus — the screen scrape
+
+    /// Slash-command confirmations (`/model` …) fire no hook at all, so the terminal screen itself
+    /// is the only signal. SMART polling, not a constant tail: capture only while the session is
+    /// QUIET — a dialog can only be sitting there waiting for the user then — never while Claude
+    /// works (hooks own that), and back off once the session has been quiet a while.
+    private func pollMenus() {
+        menuPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                // ponytail: 1.2s while activity is fresh, 5s after 90s of quiet. Retune here if a
+                // dialog feels slow to surface or the poll feels heavy.
+                let fresh = Date().timeIntervalSince(self.lastActivity) < 90
+                try? await Task.sleep(for: .seconds(fresh ? 1.2 : 5.0))
+                await self.scanForMenu()
+            }
+        }
+    }
+
+    /// Is there any point capturing right now?
+    private var menuPollEligible: Bool {
+        switch phase {
+        case .working: return false            // Claude is running — hooks own this
+        case .blocked: return menu != nil      // a hook-held ask isn't ours to scrape over
+        case .hidden, .done, .typing: return true
+        }
+    }
+
+    private func scanForMenu() async {
+        guard menuPollEligible, let session = active else {
+            if menu != nil { menuGone() }
+            return
+        }
+        let r = route
+        guard r.canSendKeys else { return }    // capture works exactly where keys do: tmux/iTerm2
+        // The capture execs tmux / runs AppleScript — off the main actor, the notch keeps animating.
+        let screen = await Task.detached { TerminalBridge.capture(session, route: r) }.value
+        guard let screen else { return }
+        if let found = TUIMenu.parse(screen) { menuFound(found) }
+        else if menu != nil { menuGone() }
+    }
+
+    private func menuFound(_ found: TUIMenu) {
+        if found.sameChoice(as: menu) { menu = found; return }   // just the cursor moving
+        menu = found
+        setPhase(.blocked)
+        popOpen(for: 20)
+    }
+
+    /// The dialog left the screen — answered in the terminal, or cancelled. Fall back to whatever
+    /// the session files say is really happening.
+    private func menuGone() {
+        menu = nil
+        reload()
+    }
+
+    /// Answer the on-screen dialog: press the option's number key — Claude Code menus act on the
+    /// digit alone, no Return needed.
+    func choose(_ option: TUIMenu.Option) {
+        guard let active else { return }
+        autoPeek = false
+        autoPeekToken &+= 1
+        switch TerminalBridge.press(String(option.number), to: active, route: route) {
+        case .sent:
+            menu = nil
+            flash(option.label)
+        case .noTTY, .notFound:
+            flash("couldn’t reach its terminal")
+        case .failed(let reason):
+            flash(reason)
+        }
     }
 
     /// Pressing the notch. Idle → the input field. Busy → open the full panel from compact.
@@ -219,7 +405,11 @@ final class SessionStore {
     func dismissTyping() {
         guard phase == .typing else { return }
         setPhase(.hidden)
-        reload()   // a run may have started while the field was open
+        // Reload on the NEXT turn, not this one. A run may have finished while the field was open, and
+        // a synchronous reload here would coalesce typing→hidden→done into a single observed change —
+        // SwiftUI then animates one giant typing→done cross-fade (selectors + picker fading over the
+        // caption, the picker's height still reserved) instead of two clean adjacent transitions.
+        Task { @MainActor [weak self] in self?.reload() }
     }
 
     /// Back to compact. Called when the cursor leaves the open panel, on Esc, and whenever the
@@ -236,6 +426,18 @@ final class SessionStore {
         drawer = .none
         setPhase(.hidden)
         if !SessionHistory.resume(entry) { flash("couldn’t open that session") }
+    }
+
+    // MARK: Settings
+
+    /// The terminal `resume` launches into, nil = system default. Read from config per access — the
+    /// settings drawer is rarely open and the file is tiny.
+    var currentTerminal: String? { NotchConfig.load().terminalApp }
+
+    func setTerminal(_ bundleID: String?) {
+        var config = NotchConfig.load()
+        config.terminalApp = bundleID
+        config.save()
     }
 
     // MARK: Model / effort / mode
@@ -302,6 +504,7 @@ final class SessionStore {
 
     private func runCommand(_ command: String, note: String) {
         guard let active, active.hasTTY else { flash("needs a terminal session"); return }
+        lastActivity = Date()   // a command often summons a confirmation — poll fast for it
         switch TerminalBridge.send(command, to: active, route: route) {
         case .sent:      flash(note)
         case .noTTY:     flash("needs a terminal session")
@@ -330,16 +533,22 @@ final class SessionStore {
         guard !line.isEmpty else { dismissTyping(); return }
         guard let active else { flash("no Claude session running"); return }
 
-        setPhase(.hidden)
+        // Retract ONLY once the message is on its way. Doing it up front (as this once did) hid the
+        // notch before the flash could land, so every failure looked like the input just vanishing.
 
-        // No terminal to type into (the Claude desktop app) — but if Claude is still working there
-        // IS one moment it will accept new input: its own Stop hook. Queue it for that handover.
-        // Once the session has gone quiet that moment has passed, and saying so beats pretending.
+        // No terminal attached. Open one in the background via `claude --resume` — this respects
+        // shell wrappers like headroom (the interactive login shell sources the user's rc, so
+        // aliases/functions that wrap `claude` stay alive). If Claude is still mid-run, queue
+        // the message for the Stop hook to hand over; otherwise the terminal opens and the user
+        // can send from there once Claude initialises.
         guard active.hasTTY else {
+            let entry = SessionEntry(id: active.id, cwd: active.cwd,
+                                     modified: Date(timeIntervalSince1970: active.updated))
+            _ = SessionHistory.resume(entry)
             if active.phase.isBusy, queue(line, for: active) {
                 flash("queued — Claude will pick it up when it finishes")
             } else {
-                flash("that session has no terminal — open it to reply")
+                flash("opened terminal in \(active.project)")
             }
             return
         }
@@ -348,7 +557,7 @@ final class SessionStore {
         case .sent:
             // Don't fake a working phase — the session's own UserPromptSubmit hook will raise the
             // notch a beat later, and that's the honest signal that Claude actually received it.
-            break
+            setPhase(.hidden)
         case .noTTY:
             flash("that session has no terminal — open it to reply")
         case .notFound:

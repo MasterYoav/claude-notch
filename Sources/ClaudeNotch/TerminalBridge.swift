@@ -259,6 +259,122 @@ enum TerminalBridge {
     /// Shift-Tab. Claude Code's TUI reads this as "cycle permission mode".
     static let shiftTab = "\u{1B}[Z"
 
+    // MARK: Reading the screen
+
+    /// The visible text of the session's terminal — what a TUI dialog is drawn on. tmux and iTerm2
+    /// only: no other emulator exposes its screen at all, which is the same wall `sendKeys` hits.
+    static func capture(_ session: Session, route: Route? = nil) -> String? {
+        switch route ?? Self.route(for: session) {
+        case .none, .terminalApp:
+            return nil
+        case .tmux(let pane):
+            return shell("/usr/bin/env", ["tmux", "capture-pane", "-p", "-t", pane])
+        case .iterm:
+            break
+        }
+        let script = """
+        set theTTY to "\(escaped(session.tty))"
+        if application id "com.googlecode.iterm2" is running then
+            tell application id "com.googlecode.iterm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if tty of s is theTTY then return contents of s
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+        end if
+        return ""
+        """
+        guard case .success(let text) = runScript(script), !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// Press one literal key with no trailing Return — how a numbered TUI menu is answered (Claude
+    /// Code's dialogs act on the digit alone). tmux/iTerm2 only, same reason as `sendKeys`.
+    @discardableResult
+    static func press(_ key: String, to session: Session, route: Route? = nil) -> SendResult {
+        let resolved = route ?? Self.route(for: session)
+        if case .tmux(let pane) = resolved {
+            return shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", key]) != nil
+                ? .sent : .failed("tmux refused the keystroke")
+        }
+        return sendKeys(key, to: session, route: resolved)   // iTerm writes it Return-free already
+    }
+
+    // MARK: Answering a live TUI prompt
+
+    /// Answer a permission / elicitation prompt the app surfaced from a Notification hook. There's no
+    /// blocking hook to decide it — the prompt is waiting in the terminal — so we press the key a
+    /// human would: Return accepts the highlighted default (Claude Code's prompts default to the
+    /// proceed/"Yes" option), Esc cancels.
+    ///
+    /// ponytail: Return=accept-default / Esc=cancel is the calibration for Claude Code's current
+    /// prompt UI. If that UI ever defaults to a different option, this pair is the knob to retune.
+    /// Esc needs a bare keystroke, so Deny is tmux/iTerm2 only; Terminal.app can still Approve
+    /// (`do script ""` sends just Return).
+    @discardableResult
+    static func answerPrompt(approved: Bool, to session: Session, route: Route? = nil) -> SendResult {
+        guard session.hasTTY else { return .noTTY }
+        switch route ?? Self.route(for: session) {
+        case .none:
+            return .notFound
+        case .tmux(let pane):
+            let key = approved ? "Enter" : "Escape"
+            return shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, key]) != nil
+                ? .sent : .failed("tmux refused the keystroke")
+        case .terminalApp where !approved:
+            return .notFound   // `do script` always appends Return — a bare Esc is impossible here
+        case .iterm, .terminalApp:
+            break
+        }
+
+        // iTerm: Return is an empty line WITH newline; Esc is ASCII 27 WITHOUT one.
+        // Terminal.app: only the approve branch reaches here — `do script ""` submits a bare Return.
+        let itermAction = approved
+            ? #"tell s to write text "" newline YES"#
+            : "tell s to write text (ASCII character 27) newline NO"
+        let script = """
+        set theTTY to "\(escaped(session.tty))"
+
+        if application id "com.googlecode.iterm2" is running then
+            tell application id "com.googlecode.iterm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if tty of s is theTTY then
+                                \(itermAction)
+                                return "sent"
+                            end if
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+        end if
+
+        if application id "com.apple.Terminal" is running then
+            tell application id "com.apple.Terminal"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if tty of t is theTTY then
+                            do script "" in t
+                            return "sent"
+                        end if
+                    end repeat
+                end repeat
+            end tell
+        end if
+
+        return "notfound"
+        """
+
+        switch runScript(script) {
+        case .success(let result): return result == "sent" ? .sent : .notFound
+        case .failure(let error):  return .failed(error.localizedDescription)
+        }
+    }
+
     // MARK: Focus — "take me to the session"
 
     /// Bring the session's terminal tab forward. With no tty there's no tab to raise, so we activate

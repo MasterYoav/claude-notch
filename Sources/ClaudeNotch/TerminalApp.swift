@@ -125,9 +125,9 @@ enum TerminalApp {
     /// broadest mechanism available — unlike *typing into* a running session, launching isn't gated
     /// behind per-app scripting support.
     @discardableResult
-    static func launch(script: URL, bundleID: String?) -> Bool {
+    static func launch(script: URL, bundleID: String?, activates: Bool = true) -> Bool {
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
+        configuration.activates = activates
 
         guard let bundleID,
               let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {

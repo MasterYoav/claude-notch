@@ -87,16 +87,27 @@ enum SessionHistory {
     /// do generically is type into one that's already running.
     @discardableResult
     static func resume(_ entry: SessionEntry) -> Bool {
+        // Resume THROUGH the user's INTERACTIVE login shell, not this bare script: `claude` is often a
+        // wrapper (headroom and the like) defined as an alias/function in the user's rc, and a plain
+        // `exec claude` here — non-interactive, rc never sourced — would run the raw binary and kill
+        // the wrapper. `$SHELL -ic` sources the rc and expands the alias, so the wrapper stays alive.
+        // The id rides in an env var to sidestep nested single-quoting inside the `-ic` string.
         let script = """
         #!/bin/zsh
         cd \(shellQuoted(entry.cwd)) || exit 1
-        exec claude --resume \(shellQuoted(entry.id))
+        export CLAUDE_NOTCH_RESUME=\(shellQuoted(entry.id))
+        exec "${SHELL:-/bin/zsh}" -ic 'claude --resume "$CLAUDE_NOTCH_RESUME"'
         """
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-notch-resume-\(entry.id.prefix(8)).command")
         guard (try? script.write(to: url, atomically: true, encoding: .utf8)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        return TerminalApp.launch(script: url, bundleID: TerminalApp.resolve(config: NotchConfig.load()))
+        // Background: connecting from the notch shouldn't yank a terminal window in front of you — the
+        // point is to drive the session FROM the notch. It comes up behind, registers its tty, and the
+        // next message the notch sends lands in it.
+        return TerminalApp.launch(script: url,
+                                  bundleID: TerminalApp.resolve(config: NotchConfig.load()),
+                                  activates: false)
     }
 
     /// Single-quote for the shell, escaping any embedded quote the POSIX way. Both values are

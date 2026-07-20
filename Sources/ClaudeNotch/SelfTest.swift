@@ -122,6 +122,34 @@ enum SelfTest {
         check("a held approval preempts the sticky",
               SessionStore.pick([alpha, holding], sticky: "alpha")?.id == "gamma")
 
+        print("message sizing")
+        // A decision message must be shown in full — the row grows with the wrapped text — but a
+        // pathological message must not swallow the screen, and the canvas is cut for the cap.
+        let nm = NotchMetrics.preview
+        check("no message keeps the caption height", nm.messageHeight(nil) == nm.captionHeight)
+        check("a short message keeps the caption height",
+              nm.messageHeight("approved") == nm.captionHeight)
+        check("a long message grows the row",
+              nm.messageHeight(String(repeating: "decide something ", count: 20)) > nm.captionHeight)
+        check("growth is capped",
+              nm.messageHeight(String(repeating: "x", count: 5000)) <= nm.maxMessageHeight)
+        check("the blocked shell grows with the message",
+              nm.size(for: .blocked, showingButtons: true, messageHeight: 100).height
+              == nm.size(for: .blocked, showingButtons: true).height + 100 - nm.captionHeight)
+
+        print("live session order")
+        // The drawer sorts by who needs a human first — a held approval must never sit below an
+        // idle session, or the one row that's blocking goes unseen.
+        let ordered = SessionStore.order([s("idle-new", "idle", 999),
+                                          s("busy", "working", 100),
+                                          holding,                       // blocked, holds a live ask
+                                          s("quiet-block", "blocked", 500)])
+        check("a held ask floats to the top", ordered.first?.id == "gamma")
+        check("blocked outranks working", ordered.map(\.id) == ["gamma", "quiet-block", "busy", "idle-new"])
+        check("working outranks a newer idle",
+              SessionStore.order([s("idle-new", "idle", 999), s("busy", "working", 1)])
+                  .first?.id == "busy")
+
         print("forward compatibility")
         // A default value does NOT make a Codable property optional — the synthesized decoder still
         // requires the key. Adding a non-optional field therefore breaks every session file an older
@@ -169,6 +197,37 @@ enum SelfTest {
                                       && !TerminalBridge.Route.terminalApp.canSendKeys)
         check("no route does nothing", !TerminalBridge.Route.none.canSend
                                     && !TerminalBridge.Route.none.canSendKeys)
+
+        print("tui menus")
+        // The /model confirmation fires NO hook, so it's recognised off the screen — this is the
+        // shape Claude Code draws (bordered, ❯ cursor, numbered rows).
+        let confirm = """
+        some earlier output
+
+        ╭──────────────────────────────╮
+        │ Switch model to Haiku 4.5?   │
+        │                              │
+        │ ❯ 1. Yes                     │
+        │   2. No                      │
+        ╰──────────────────────────────╯
+        """
+        let dialog = TUIMenu.parse(confirm)
+        check("a confirm dialog is recognised", dialog != nil)
+        check("its question survives the frame", dialog?.question == "Switch model to Haiku 4.5?")
+        check("options in order", dialog?.options.map(\.label) == ["Yes", "No"])
+        check("the cursor row is selected", dialog?.selected == 1)
+        // A numbered list in Claude's PROSE has no ❯ cursor — it must never become buttons.
+        check("a plain list is not a menu",
+              TUIMenu.parse("Here are the steps:\n 1. do this\n 2. do that\n") == nil)
+        check("numbering must start at 1", TUIMenu.parse("pick one\n❯ 2. b\n  3. c\n") == nil)
+        check("one option is not a menu", TUIMenu.parse("sure?\n❯ 1. Yes\n") == nil)
+        // Arrow keys move ❯ between rows; that's the SAME dialog, not a new announcement.
+        check("cursor moves are the same choice",
+              TUIMenu.parse("q\n❯ 1. a\n  2. b\n")?
+                  .sameChoice(as: TUIMenu.parse("q\n  1. a\n❯ 2. b\n")) == true)
+        // A dialog buried under fresh output is no longer live — only the bottom of the screen counts.
+        check("a scrolled-away dialog is dead",
+              TUIMenu.parse("q\n❯ 1. a\n  2. b\n" + String(repeating: "later output\n", count: 6)) == nil)
 
         print("session history")
         // The project folder name is a LOSSY encoding of the cwd — any directory with a hyphen

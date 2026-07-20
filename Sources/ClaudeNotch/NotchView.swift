@@ -35,9 +35,17 @@ struct NotchMetrics: Equatable {
     var bottomPad: CGFloat { 5 }
     var fieldRowHeight: CGFloat { 30 }
     var buttonRowHeight: CGFloat { 30 }        // the Approve / Deny row, revealed on hover
-    /// Tall enough for the taller of the two drawers: model + reasoning + mode (three rows), or six
-    /// session rows. One number keeps the canvas maths simple and the two drawers the same size.
-    var pickerHeight: CGFloat { 132 }
+    /// Each drawer is sized to its OWN content, not the tallest of them: the model drawer is two
+    /// short rows, and padding it up to the session list's height left a dead band under the
+    /// reasoning slider. `.sessions` is still the ceiling the canvas is cut for.
+    func pickerHeight(for drawer: SessionStore.Drawer) -> CGFloat {
+        switch drawer {
+        case .none:     return 0
+        case .model:    return 58
+        case .sessions: return 132
+        case .settings: return 64
+        }
+    }
 
     var expandedWidth: CGFloat { max(baseWidth + 190, 400) }
     var typingWidth: CGFloat { max(baseWidth + 260, 500) }
@@ -59,14 +67,38 @@ struct NotchMetrics: Equatable {
     /// cover the hardware lip peeks out below the shell.
     var compactSize: CGSize {
         let base = hardwareNotch ?? CGSize(width: baseWidth, height: baseHeight)
-        return CGSize(width: base.width, height: base.height + notchBottomCover)
+        // Width matches the old hover swell (+22): the bare cutout width made the resting glow read
+        // too narrow. Height still traces the cutout so only the light spills past the hardware.
+        return CGSize(width: base.width + 22, height: base.height + notchBottomCover)
     }
     var notchBottomCover: CGFloat { 2 }
+
+    /// A decision/error message is shown IN FULL — the caption row grows to as many wrapped lines
+    /// as the text needs. Capped so a pathological message can't swallow the screen; the canvas is
+    /// cut for exactly this ceiling.
+    var maxMessageHeight: CGFloat { 166 }
+
+    func messageHeight(_ text: String?) -> CGFloat {
+        guard let text, !text.isEmpty else { return captionHeight }
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        func measure(_ s: String) -> CGFloat {
+            ceil((s as NSString).boundingRect(
+                with: CGSize(width: expandedWidth - hPad * 2, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]).height)
+        }
+        // A message that fits one line IS the caption — only extra lines grow the row.
+        let oneLine = measure("x")
+        guard measure(text) > oneLine else { return captionHeight }
+        // ponytail: +6 absorbs the caption's mixed font sizes (13pt verb inline with 12pt mono
+        // detail) rather than measuring the attributed run exactly.
+        return min(measure(text) + 6, maxMessageHeight)
+    }
 
     /// `showingButtons` grows the notch DOWN to make room for the approval row — the caption stays
     /// exactly where it was so the message doesn't jump when the buttons appear under it.
     func size(for phase: NotchPhase, expanded: Bool = true, showingButtons: Bool = false,
-              showingPicker: Bool = false) -> CGSize {
+              messageHeight: CGFloat? = nil, pickerHeight: CGFloat = 0) -> CGSize {
         switch phase {
         case .hidden:
             // Retract target: the EXACT hardware cutout, so the black shell merges into the real
@@ -77,11 +109,11 @@ struct NotchMetrics: Equatable {
             // see is the coloured light around the notch.
             guard expanded else { return compactSize }
             let buttons = showingButtons ? buttonRowHeight : 0
-            return CGSize(width: expandedWidth, height: baseHeight + captionHeight + buttons + bottomPad)
+            let caption = messageHeight ?? captionHeight
+            return CGSize(width: expandedWidth, height: baseHeight + caption + buttons + bottomPad)
         case .typing:
-            let picker = showingPicker ? pickerHeight : 0
             return CGSize(width: typingWidth,
-                          height: baseHeight + fieldRowHeight + picker + bottomPad + 4)
+                          height: baseHeight + fieldRowHeight + pickerHeight + bottomPad + 4)
         }
     }
 
@@ -108,6 +140,7 @@ struct NotchView: View {
     var body: some View {
         NotchContent(phase: store.phase,
                      status: store.status,
+                     notice: store.notice,
                      hovering: store.hovering,
                      ask: store.pendingAsk,
                      // Only when there's something to disambiguate — with one session the project
@@ -123,10 +156,20 @@ struct NotchView: View {
                      drawer: store.drawer,
                      modeEnabled: store.canCycleMode,
                      sessions: store.recentSessions,
+                     liveSessions: store.liveSessions,
+                     onFocusSession: { store.focus($0) },
+                     onAnswerLive: { session, approved in
+                         if let ask = session.liveAsk { store.answer(ask, approved: approved, in: session) }
+                     },
                      sessionID: store.active?.id,
                      projectName: store.active?.project,
                      onToggleDrawer: { store.toggleDrawer($0) },
                      onResume: { store.resume($0) },
+                     terminal: store.currentTerminal,
+                     onPickTerminal: { store.setTerminal($0) },
+                     autoPeek: store.autoPeek,
+                     menu: store.menu,
+                     onChoose: { store.choose($0) },
                      metrics: metrics,
                      onStop: { store.stop() },
                      onSubmit: { store.submit($0) },
@@ -141,6 +184,9 @@ struct NotchView: View {
 struct NotchContent: View {
     let phase: NotchPhase
     let status: Status
+    /// A transient message flashed over the input — a send that couldn't land, and why. Takes the
+    /// placeholder's slot so a failed send stays put and explains itself instead of just retracting.
+    var notice: String? = nil
     var hovering: Bool = false
     /// A tool call held at the gate. Its presence is what offers the buttons; hovering reveals them.
     var ask: Ask? = nil
@@ -158,10 +204,23 @@ struct NotchContent: View {
     var drawer: SessionStore.Drawer = .none
     var modeEnabled: Bool = true
     var sessions: [SessionEntry] = []
+    /// Every running session, attention-sorted — the top half of the sessions drawer.
+    var liveSessions: [Session] = []
+    var onFocusSession: (Session) -> Void = { _ in }
+    var onAnswerLive: (Session, Bool) -> Void = { _, _ in }
     var sessionID: String? = nil
     var projectName: String? = nil
     var onToggleDrawer: (SessionStore.Drawer) -> Void = { _ in }
     var onResume: (SessionEntry) -> Void = { _ in }
+    /// The terminal Claude Notch launches into on resume — nil means the system default. Settable
+    /// from the settings drawer.
+    var terminal: String? = nil
+    var onPickTerminal: (String?) -> Void = { _ in }
+    /// The notch has auto-opened to announce a new attention event, no hover needed.
+    var autoPeek: Bool = false
+    /// A numbered choice dialog scraped off the terminal screen — its options become the button row.
+    var menu: TUIMenu? = nil
+    var onChoose: (TUIMenu.Option) -> Void = { _ in }
     let metrics: NotchMetrics
     var onStop: () -> Void = {}
     var onSubmit: (String) -> Void = { _ in }
@@ -178,14 +237,23 @@ struct NotchContent: View {
         // cutout, so only the coloured light reads. Hovering it swells slightly (the same "press
         // me" affordance the idle notch uses); pressing opens the panel.
         let compact = phase != .hidden && phase != .typing && !expanded
-        let swell = hovering && (phase == .hidden || compact)
-        let showButtons = ask != nil && expanded && phase == .blocked
-        let showPicker = drawer != .none && phase == .typing
-        let size  = swell ? metrics.hoverSize
-                          : metrics.size(for: phase, expanded: expanded,
-                                         showingButtons: showButtons, showingPicker: showPicker)
-        let radii = swell ? metrics.hoverRadii
-                          : metrics.radii(for: phase, expanded: expanded)
+        // Idle (hidden) still only swells on hover — no status yet.
+        let idleSwell = hovering && phase == .hidden
+        // Caption is the resting state whenever Claude is active: glow + status without any hover
+        // needed. Approval buttons stay hover-gated so the button row doesn't sit permanently
+        // under the status text and crowd the always-visible caption.
+        let open = expanded || compact   // true for every non-hidden, non-typing phase
+        let showButtons = (ask != nil || menu != nil) && (hovering || autoPeek || expanded) && phase == .blocked
+        let picker = phase == .typing ? metrics.pickerHeight(for: drawer) : 0
+        // A blocked notch shows its message IN FULL — a decision can't be made from a truncated
+        // line — so the height comes from the wrapped text, not the one-line caption.
+        let messageH = phase == .blocked && open ? metrics.messageHeight(fullMessage) : nil
+        let size  = idleSwell ? metrics.hoverSize
+                              : metrics.size(for: phase, expanded: open,
+                                             showingButtons: showButtons,
+                                             messageHeight: messageH, pickerHeight: picker)
+        let radii = idleSwell ? metrics.hoverRadii
+                              : metrics.radii(for: phase, expanded: open)
         let visible = phase != .hidden
 
         ZStack(alignment: .top) {
@@ -195,7 +263,7 @@ struct NotchContent: View {
             NotchShape(topCornerRadius: radii.top, bottomCornerRadius: radii.bottom)
                 .fill(.black)
                 .shadow(color: .black.opacity(0.55), radius: 9, y: 3)
-                .opacity(visible || swell ? 1 : 0)
+                .opacity(visible || idleSwell ? 1 : 0)
                 .allowsHitTesting(false)
 
             // Three layers make the light read as thick and lit rather than as an outline: a wide
@@ -217,19 +285,20 @@ struct NotchContent: View {
             glow(radii, lineWidth: 3, blur: 0.6, strength: 1.0)    // crisp bright rim, over the fill
 
             content(size: size)
-                .opacity(visible && !compact ? 1 : 0)
+                .opacity(visible ? 1 : 0)
                 .clipShape(NotchShape(topCornerRadius: radii.top, bottomCornerRadius: radii.bottom))
         }
         .frame(width: size.width, height: size.height)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(a11yLabel)
-        .scaleEffect(visible || swell ? 1 : 0.94, anchor: .top)
+        .scaleEffect(visible || idleSwell ? 1 : 0.94, anchor: .top)
         .opacity(shellOpacity)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(morph, value: phase)
         .animation(morph, value: expanded)
         .animation(morph, value: drawer)
         .animation(hoverMorph, value: hovering)
+        .animation(hoverMorph, value: autoPeek)
         .onChange(of: phase) { _, next in
             if next == .typing {
                 draft = ""
@@ -259,7 +328,11 @@ struct NotchContent: View {
     private func content(size: CGSize) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                ClaudeMark(size: metrics.controlSlot, phase: phase, onTap: onReveal)
+                // Single tap toggles the settings drawer (only meaningful in the input state, where
+                // the drawer lives); double tap opens the session's terminal / desktop app.
+                ClaudeMark(size: metrics.controlSlot, phase: phase,
+                           onTap: { phase == .typing ? onToggleDrawer(.settings) : onReveal() },
+                           onDoubleTap: onReveal)
                 // The selectors ride the camera band either side of the notch's centre: model to
                 // the left of the camera, the session picker to its right. Only in the input state —
                 // while Claude is mid-run, changing them would be a lever you can't see the effect
@@ -293,24 +366,46 @@ struct NotchContent: View {
                                      onPickModel: { onPickModel?($0) },
                                      onPickEffort: { onPickEffort?($0) },
                                      onPickMode: { onPickMode?($0) })
-                        .frame(height: metrics.pickerHeight, alignment: .top)
+                        .frame(height: metrics.pickerHeight(for: .model), alignment: .top)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .sessions:
-                    SessionPickerPanel(sessions: sessions, currentID: sessionID, onResume: onResume)
-                        .frame(height: metrics.pickerHeight, alignment: .top)
+                    SessionPickerPanel(live: liveSessions, sessions: sessions, currentID: sessionID,
+                                       onResume: onResume, onFocus: onFocusSession,
+                                       onAnswerLive: onAnswerLive)
+                        .frame(height: metrics.pickerHeight(for: .sessions), alignment: .top)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                case .settings:
+                    SettingsPanel(terminal: terminal, onPickTerminal: onPickTerminal)
+                        .frame(height: metrics.pickerHeight(for: .settings), alignment: .top)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .none:
                     EmptyView()
                 }
             } else if phase != .hidden {
-                caption
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: metrics.captionHeight)
-                    .transition(.opacity)
-                if let ask, hovering, phase == .blocked {
-                    approvalButtons(ask)
-                        .frame(height: metrics.buttonRowHeight)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                // Always show the status when Claude is active. Blocked shows the full message
+                // so the user can read the decision text without hovering; working/done show the
+                // single-line caption. Approval buttons are hover-gated — they appear over the
+                // always-visible message only when the user moves toward the notch.
+                if phase == .blocked {
+                    messageBlock
+                        .frame(height: metrics.messageHeight(fullMessage), alignment: .topLeading)
+                        .transition(.opacity)
+                } else {
+                    caption
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: metrics.captionHeight)
+                        .transition(.opacity)
+                }
+                if hovering || autoPeek || expanded, phase == .blocked {
+                    if let ask {
+                        approvalButtons(ask)
+                            .frame(height: metrics.buttonRowHeight)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    } else if let menu {
+                        menuButtons(menu)
+                            .frame(height: metrics.buttonRowHeight)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -363,7 +458,13 @@ struct NotchContent: View {
 
     private var typingField: some View {
         ZStack(alignment: .leading) {
-            if draft.isEmpty {
+            if let notice {
+                Text(notice)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Glow.blocked[1])
+                    .lineLimit(1).truncationMode(.tail)
+                    .allowsHitTesting(false)
+            } else if draft.isEmpty {
                 Text("What can I take over for you?")
                     .font(.system(size: 13, design: .serif)).italic()
                     .foregroundStyle(.white.opacity(0.4))
@@ -377,6 +478,28 @@ struct NotchContent: View {
                 .focused($fieldFocused)
                 .onSubmit { submit() }
         }
+    }
+
+    /// What a blocked notch must say, joined for measuring — the height math (here and in the
+    /// window's hit-test) and the rendered text must be the same string.
+    private var fullMessage: String {
+        [status.verb, status.detail].filter { !$0.isEmpty }.joined(separator: "  ")
+    }
+
+    /// The blocked caption, unabridged: the verb inline with the detail, wrapping down as many
+    /// lines as the message needs, with the options rendered below it.
+    private var messageBlock: some View {
+        ((status.verb.isEmpty
+            ? Text("")
+            : Text(status.verb + "  ")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(verbGradient))
+         + Text(status.detail)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.75)))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .allowsHitTesting(false)
     }
 
     /// The status row: a coloured verb + the mono detail it applies to — "Reading  Session.swift".
@@ -450,6 +573,31 @@ struct NotchContent: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.35))
                 .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The scraped dialog's options as pills — the ❯-highlighted one is tinted, and pressing any
+    /// pill presses its number key in the terminal. Scrolls sideways when a menu has many options.
+    private func menuButtons(_ menu: TUIMenu) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(menu.options) { option in
+                    let highlighted = option.number == menu.selected
+                    Button(action: { onChoose(option) }) {
+                        Text(option.label)
+                            .font(.system(size: 12, weight: highlighted ? .semibold : .medium))
+                            .foregroundStyle(highlighted ? .black.opacity(0.85) : .white.opacity(0.75))
+                            .lineLimit(1)
+                            .padding(.horizontal, 14).padding(.vertical, 5)
+                            .background(Capsule().fill(highlighted ? Glow.claude : Color.white.opacity(0.12)))
+                            .overlay(Capsule().strokeBorder(.white.opacity(highlighted ? 0 : 0.18), lineWidth: 1))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Choose “\(option.label)”")
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -25,6 +25,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 enum Picker {
     struct Option: Identifiable, Equatable {
@@ -98,21 +99,44 @@ struct ModelPickerPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                ForEach(Picker.models) { option in
-                    Button { onPickModel(option.value) } label: {
-                        Text(option.label)
-                            .font(.system(size: 11, weight: option.value == model ? .semibold : .regular))
-                            .foregroundStyle(option.value == model ? .black.opacity(0.85) : .white.opacity(0.7))
-                            .padding(.horizontal, 11).padding(.vertical, 4)
-                            .background(Capsule().fill(option.value == model
-                                                       ? AnyShapeStyle(Glow.claude)
-                                                       : AnyShapeStyle(.white.opacity(0.10))))
-                            .contentShape(Capsule())
+            // Model (left) and permission mode (right) share one row; the reasoning slider spans the
+            // full width beneath them.
+            HStack(alignment: .top, spacing: 12) {
+                HStack(spacing: 6) {
+                    ForEach(Picker.models) { option in
+                        Button { onPickModel(option.value) } label: {
+                            Text(option.label)
+                                .font(.system(size: 11, weight: option.value == model ? .semibold : .regular))
+                                .foregroundStyle(option.value == model ? .black.opacity(0.85) : .white.opacity(0.7))
+                                .padding(.horizontal, 11).padding(.vertical, 4)
+                                .background(Capsule().fill(option.value == model
+                                                           ? AnyShapeStyle(Glow.claude)
+                                                           : AnyShapeStyle(.white.opacity(0.10))))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+
                 Spacer(minLength: 0)
+
+                HStack(spacing: 6) {
+                    ForEach(Picker.modes) { option in
+                        Button { onPickMode(option.value) } label: {
+                            Text(option.label)
+                                .font(.system(size: 10, weight: option.value == mode ? .semibold : .regular))
+                                .foregroundStyle(option.value == mode ? .white.opacity(0.95) : .white.opacity(0.55))
+                                .padding(.horizontal, 9).padding(.vertical, 3)
+                                .background(Capsule().fill(.white.opacity(option.value == mode ? 0.22 : 0.08)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .disabled(!modeEnabled)
+                .opacity(modeEnabled ? 1 : 0.35)
+                .help(modeEnabled ? "Permission mode"
+                                  : "Permission mode needs tmux or iTerm2 — Terminal.app can't send a bare keystroke")
             }
 
             HStack(spacing: 8) {
@@ -135,30 +159,57 @@ struct ModelPickerPanel: View {
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(width: 42, alignment: .leading)
             }
-
-            HStack(spacing: 6) {
-                ForEach(Picker.modes) { option in
-                    Button { onPickMode(option.value) } label: {
-                        Text(option.label)
-                            .font(.system(size: 10, weight: option.value == mode ? .semibold : .regular))
-                            .foregroundStyle(option.value == mode ? .white.opacity(0.95) : .white.opacity(0.55))
-                            .padding(.horizontal, 9).padding(.vertical, 3)
-                            .background(Capsule().fill(.white.opacity(option.value == mode ? 0.22 : 0.08)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
-            .disabled(!modeEnabled)
-            .opacity(modeEnabled ? 1 : 0.35)
-            .help(modeEnabled ? "Permission mode"
-                              : "Permission mode needs tmux or iTerm2 — Terminal.app can't send a bare keystroke")
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .onAppear { draft = Double(Picker.effortIndex(effort)) }
         .onChange(of: effort) { _, new in draft = Double(Picker.effortIndex(new)) }
+    }
+}
+
+/// The settings drawer. First (and so far only) control: which terminal `resume` launches into.
+/// Only terminals actually INSTALLED are offered — a pill for an app you don't have is a dead end.
+struct SettingsPanel: View {
+    let terminal: String?               // nil = whatever macOS defaults to
+    let onPickTerminal: (String?) -> Void
+
+    /// Resolved once on appear — `urlForApplication` hits Launch Services, too much to redo on every
+    /// re-render (a pick tap re-renders this whole panel).
+    @State private var installed: [(id: String, name: String)] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Terminal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.45))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    pill("Default", selected: terminal == nil) { onPickTerminal(nil) }
+                    ForEach(installed, id: \.id) { app in
+                        pill(app.name, selected: terminal == app.id) { onPickTerminal(app.id) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            installed = TerminalApp.known.filter {
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.id) != nil
+            }
+        }
+    }
+
+    private func pill(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? .black.opacity(0.85) : .white.opacity(0.7))
+                .padding(.horizontal, 11).padding(.vertical, 4)
+                .background(Capsule().fill(selected ? AnyShapeStyle(Glow.claude)
+                                                    : AnyShapeStyle(.white.opacity(0.10))))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -250,22 +301,30 @@ struct SelectorPill: View {
 }
 
 
-/// The session picker's drop-down: recent Claude Code sessions, newest first. Choosing one opens a
-/// terminal on `claude --resume <id>` in that session's own directory.
+/// The session picker's drop-down. LIVE sessions first, attention-sorted — each row shows its
+/// phase, clicking it raises its terminal, and a session holding an approval gets inline ✓/✕ so a
+/// sibling's permission never requires leaving the notch. Recent (resumable) sessions follow,
+/// deduped against the live rows.
 struct SessionPickerPanel: View {
+    var live: [Session] = []
     let sessions: [SessionEntry]
     let currentID: String?
     let onResume: (SessionEntry) -> Void
+    var onFocus: (Session) -> Void = { _ in }
+    var onAnswerLive: (Session, Bool) -> Void = { _, _ in }
 
     var body: some View {
+        // Scrolls: live rows stack on top of history and the drawer's height is fixed.
+        ScrollView(.vertical, showsIndicators: false) {
         VStack(alignment: .leading, spacing: 2) {
-            if sessions.isEmpty {
+            ForEach(live) { session in liveRow(session) }
+            if live.isEmpty, sessions.isEmpty {
                 Text("no recent sessions")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.4))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(sessions) { entry in
+            ForEach(sessions.filter { entry in !live.contains { $0.id == entry.id } }) { entry in
                 let isCurrent = entry.id == currentID
                 Button { if !isCurrent { onResume(entry) } } label: {
                     HStack(spacing: 8) {
@@ -295,6 +354,85 @@ struct SessionPickerPanel: View {
                 .help(isCurrent ? "This is the session the notch is showing"
                                 : "Resume in a new terminal window")
             }
+        }
+        }
+    }
+
+    /// A running session: phase dot · project · live status · its state (or inline ✓/✕ when it's
+    /// holding an approval). Clicking the row raises its terminal.
+    private func liveRow(_ session: Session) -> some View {
+        let isCurrent = session.id == currentID
+        let ask = session.liveAsk
+        return Button { onFocus(session) } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor(session))
+                    .frame(width: 5, height: 5)
+                Text(session.project)
+                    .font(.system(size: 11, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(.white.opacity(isCurrent ? 0.95 : 0.75))
+                    .lineLimit(1)
+                Text(ask.map { "\($0.tool) — needs approval" }
+                     ?? "\(session.status.verb) \(session.status.detail)"
+                        .trimmingCharacters(in: .whitespaces))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(ask == nil ? 0.3 : 0.55))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+                if let ask {
+                    // Deny first, same order and same reasoning as the main approval row.
+                    miniAnswer("xmark", approve: false, help: "Deny this \(ask.tool) call") {
+                        onAnswerLive(session, false)
+                    }
+                    miniAnswer("checkmark", approve: true, help: "Allow this \(ask.tool) call once") {
+                        onAnswerLive(session, true)
+                    }
+                } else {
+                    Text(isCurrent ? "showing" : stateWord(session))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(isCurrent ? 0.6 : 0.35))
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(.white.opacity(isCurrent ? 0.10 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Bring this session's terminal to the front")
+    }
+
+    private func miniAnswer(_ symbol: String, approve: Bool, help: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(approve ? .black.opacity(0.85) : .white.opacity(0.75))
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(approve ? AnyShapeStyle(Glow.claude)
+                                                  : AnyShapeStyle(.white.opacity(0.14))))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func dotColor(_ session: Session) -> Color {
+        switch session.phase {
+        case .blocked:        return Glow.blocked[1]
+        case .working:        return Glow.claude
+        case .done:           return Glow.done[1]
+        default:              return .white.opacity(0.3)
+        }
+    }
+
+    private func stateWord(_ session: Session) -> String {
+        switch session.phase {
+        case .blocked: return "waiting"
+        case .working: return "working"
+        case .done:    return "done"
+        default:       return "idle"
         }
     }
 }
