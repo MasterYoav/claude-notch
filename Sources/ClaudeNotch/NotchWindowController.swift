@@ -280,7 +280,7 @@ final class NotchWindowController {
         let s = swell ? metrics.hoverSize
                       : metrics.size(for: store.phase, expanded: store.expanded,
                                      showingButtons: store.showsApprovalButtons,
-                                     showingPicker: store.showingPicker)
+                                     showingPicker: store.drawer != .none)
         let p = NSEvent.mouseLocation                        // origin bottom-left
         let localX = p.x - (screen.frame.midX - s.width / 2)
         let depthFromTop = screen.frame.maxY - p.y           // 0 at the bezel, increasing downward

@@ -83,9 +83,14 @@ enum Picker {
 struct ModelPickerPanel: View {
     let model: String
     let effort: String
+    let mode: String
     let enabled: Bool
+    /// Permission mode rides the Shift-Tab cycle, which Terminal.app can't deliver — so it can be
+    /// unavailable while model and reasoning still work.
+    let modeEnabled: Bool
     let onPickModel: (String) -> Void
     let onPickEffort: (String) -> Void
+    let onPickMode: (String) -> Void
 
     /// Local, so dragging the slider is smooth — the session is only told on release. Sending a
     /// `/effort` command per intermediate value would spray four commands across one drag.
@@ -130,6 +135,25 @@ struct ModelPickerPanel: View {
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(width: 42, alignment: .leading)
             }
+
+            HStack(spacing: 6) {
+                ForEach(Picker.modes) { option in
+                    Button { onPickMode(option.value) } label: {
+                        Text(option.label)
+                            .font(.system(size: 10, weight: option.value == mode ? .semibold : .regular))
+                            .foregroundStyle(option.value == mode ? .white.opacity(0.95) : .white.opacity(0.55))
+                            .padding(.horizontal, 9).padding(.vertical, 3)
+                            .background(Capsule().fill(.white.opacity(option.value == mode ? 0.22 : 0.08)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            .disabled(!modeEnabled)
+            .opacity(modeEnabled ? 1 : 0.35)
+            .help(modeEnabled ? "Permission mode"
+                              : "Permission mode needs tmux or iTerm2 — Terminal.app can't send a bare keystroke")
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
@@ -222,5 +246,55 @@ struct SelectorPill: View {
         .help(onPick == nil
               ? "\(title) needs a terminal session — the desktop app can't be typed into"
               : title)
+    }
+}
+
+
+/// The session picker's drop-down: recent Claude Code sessions, newest first. Choosing one opens a
+/// terminal on `claude --resume <id>` in that session's own directory.
+struct SessionPickerPanel: View {
+    let sessions: [SessionEntry]
+    let currentID: String?
+    let onResume: (SessionEntry) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if sessions.isEmpty {
+                Text("no recent sessions")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(sessions) { entry in
+                let isCurrent = entry.id == currentID
+                Button { if !isCurrent { onResume(entry) } } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(isCurrent ? AnyShapeStyle(Glow.claude) : AnyShapeStyle(.white.opacity(0.25)))
+                            .frame(width: 5, height: 5)
+                        Text(entry.project)
+                            .font(.system(size: 11, weight: isCurrent ? .semibold : .regular))
+                            .foregroundStyle(.white.opacity(isCurrent ? 0.95 : 0.75))
+                            .lineLimit(1)
+                        Text(entry.cwd)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.3))
+                            .lineLimit(1).truncationMode(.head)
+                        Spacer(minLength: 6)
+                        Text(isCurrent ? "connected" : entry.age)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(isCurrent ? 0.6 : 0.35))
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 5)
+                        .fill(.white.opacity(isCurrent ? 0.10 : 0)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isCurrent ? "This is the session the notch is showing"
+                                : "Resume in a new terminal window")
+            }
+        }
     }
 }

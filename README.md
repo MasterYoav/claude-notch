@@ -71,32 +71,61 @@ and the `Stop` hook hands it over the moment Claude finishes — the one point w
 accept new input from a hook. So "type a follow-up while it works" works everywhere; "interrupt an
 already-idle desktop session" does not, and the notch tells you so rather than swallowing it.
 
-### Model, reasoning and permission mode
+### Which terminals work
 
-The input row carries two controls. **Model** opens a drawer with the models and a **reasoning
-slider** underneath — one control, because an effort level only means something relative to the
-model it applies to. **Permission mode** is a separate pill on the right.
+There is **no universal way to type into a terminal emulator on macOS.** The one mechanism that
+would be — `TIOCSTI`, which injects straight into a tty's line discipline and doesn't care which
+emulator owns it — is blocked by the kernel (`EPERM`, even for a tty you own). So input can only go
+through whatever control channel each terminal chooses to expose, and most expose none at all.
 
-All three drive the *live* session by typing into its terminal, so they're disabled when the session
-has none. What each one does was established against a real Claude Code session, not from the docs:
+Claude Notch therefore resolves a **route** per session, by tty, in this order:
 
-| Control | Mechanism | Works in |
-|---|---|---|
-| Model | `/model <name>` | iTerm2, Terminal.app |
-| Reasoning | `/effort <level>` | iTerm2, Terminal.app |
-| Permission mode | Shift-Tab (`ESC [ Z`) | **iTerm2 only** |
+| Route | Send a message | Permission mode | Works in |
+|---|---|---|---|
+| **tmux** | ✅ | ✅ | **any terminal** — Ghostty, Warp, Zed, VS Code, Alacritty, kitty… |
+| iTerm2 | ✅ | ✅ | iTerm2 |
+| Terminal.app | ✅ | ❌ | Terminal.app |
+| none | ❌ | ❌ | everything else |
 
-`/permission-mode` does not exist — Claude Code answers "Unknown command". The only handle on mode is
-the TUI's Shift-Tab cycle (`manual → accept edits → plan → auto`), which needs a keystroke with no
-trailing newline. iTerm2 can send that; Terminal.app's `do script` always appends Return.
+**If your terminal isn't iTerm2 or Terminal.app, run Claude Code inside tmux** and everything works:
 
-Because mode is a *cycle*, reaching a specific one means pressing (target − current) times, which
-relies on knowing the current mode. That comes from the hooks and refreshes on every tool call — if
-you change mode by hand mid-turn the next pick can land a step off until a tool call resyncs it. It
-refuses to move at all from an unknown mode rather than risk cycling you into `auto`.
+```sh
+tmux new -s work            # then run claude inside it, in any terminal you like
+```
 
-Model and reasoning also persist as your default for new sessions. That's Claude Code's own
-behaviour, not something Claude Notch adds.
+tmux is the recommended route regardless — it's the only one that survives changing terminals, and
+`tmux send-keys` delivers both text and raw keys. Ghostty, Warp and Zed have no scripting interface
+for sending input to a running session, so without tmux the notch can still show status and stop the
+run, but not type into it. Permission mode additionally needs a keystroke with no trailing Return,
+which Terminal.app's `do script` cannot produce.
+
+### Model, reasoning, mode and sessions
+
+The input row carries two controls, each opening a drawer:
+
+**Model** — the models, a **reasoning slider** beneath them, and the **permission mode** below that.
+One control, because effort and mode only mean something relative to the session they apply to. What
+each does was established against a live Claude Code session, not from the docs:
+
+| Control | Mechanism |
+|---|---|
+| Model | `/model <name>` |
+| Reasoning | `/effort <level>` |
+| Permission mode | Shift-Tab cycle |
+
+`/permission-mode` does not exist — Claude Code answers "Unknown command" — so mode rides the TUI's
+Shift-Tab cycle (`manual → accept edits → plan → auto`). Because it's a *cycle*, reaching a specific
+mode means stepping (target − current) times, which relies on knowing the current one. That comes
+from the hooks. It refuses to move at all from an unknown mode rather than risk landing you in
+`auto`. Model and reasoning also persist as your default for new sessions — that's Claude Code's own
+behaviour.
+
+**Session** — recent sessions, newest first, with the project and its path. Picking one resumes it
+via `claude --resume` in a newly launched terminal. The button is labelled with the connected
+session's project name, or "Session" when there's nothing attached.
+
+Resuming *launches* a terminal rather than typing into one, so it works whatever terminal you use —
+launching is the part that isn't gated.
 
 ### Approving from the notch
 

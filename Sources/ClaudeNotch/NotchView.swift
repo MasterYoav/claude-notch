@@ -35,7 +35,9 @@ struct NotchMetrics: Equatable {
     var bottomPad: CGFloat { 5 }
     var fieldRowHeight: CGFloat { 30 }
     var buttonRowHeight: CGFloat { 30 }        // the Approve / Deny row, revealed on hover
-    var pickerHeight: CGFloat { 62 }           // model row + reasoning slider, opened under the field
+    /// Tall enough for the taller of the two drawers: model + reasoning + mode (three rows), or six
+    /// session rows. One number keeps the canvas maths simple and the two drawers the same size.
+    var pickerHeight: CGFloat { 132 }
 
     var expandedWidth: CGFloat { max(baseWidth + 190, 400) }
     var typingWidth: CGFloat { max(baseWidth + 260, 500) }
@@ -118,8 +120,13 @@ struct NotchView: View {
                      onPickModel: store.canSteer ? { store.setModel($0) } : nil,
                      onPickEffort: store.canSteer ? { store.setEffort($0) } : nil,
                      onPickMode: store.canSteer ? { store.setMode($0) } : nil,
-                     showingPicker: store.showingPicker,
-                     onTogglePicker: { store.togglePicker() },
+                     drawer: store.drawer,
+                     modeEnabled: store.canCycleMode,
+                     sessions: store.recentSessions,
+                     sessionID: store.active?.id,
+                     projectName: store.active?.project,
+                     onToggleDrawer: { store.toggleDrawer($0) },
+                     onResume: { store.resume($0) },
                      metrics: metrics,
                      onStop: { store.stop() },
                      onSubmit: { store.submit($0) },
@@ -148,8 +155,13 @@ struct NotchContent: View {
     var onPickModel: ((String) -> Void)? = nil
     var onPickEffort: ((String) -> Void)? = nil
     var onPickMode: ((String) -> Void)? = nil
-    var showingPicker: Bool = false
-    var onTogglePicker: () -> Void = {}
+    var drawer: SessionStore.Drawer = .none
+    var modeEnabled: Bool = true
+    var sessions: [SessionEntry] = []
+    var sessionID: String? = nil
+    var projectName: String? = nil
+    var onToggleDrawer: (SessionStore.Drawer) -> Void = { _ in }
+    var onResume: (SessionEntry) -> Void = { _ in }
     let metrics: NotchMetrics
     var onStop: () -> Void = {}
     var onSubmit: (String) -> Void = { _ in }
@@ -168,7 +180,7 @@ struct NotchContent: View {
         let compact = phase != .hidden && phase != .typing && !expanded
         let swell = hovering && (phase == .hidden || compact)
         let showButtons = ask != nil && expanded && phase == .blocked
-        let showPicker = showingPicker && phase == .typing
+        let showPicker = drawer != .none && phase == .typing
         let size  = swell ? metrics.hoverSize
                           : metrics.size(for: phase, expanded: expanded,
                                          showingButtons: showButtons, showingPicker: showPicker)
@@ -216,7 +228,7 @@ struct NotchContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(morph, value: phase)
         .animation(morph, value: expanded)
-        .animation(morph, value: showingPicker)
+        .animation(morph, value: drawer)
         .animation(hoverMorph, value: hovering)
         .onChange(of: phase) { _, next in
             if next == .typing {
@@ -249,19 +261,20 @@ struct NotchContent: View {
             HStack(spacing: 0) {
                 ClaudeMark(size: metrics.controlSlot, phase: phase, onTap: onReveal)
                 // The selectors ride the camera band either side of the notch's centre: model to
-                // the left of the camera, effort + mode to its right. Only in the input state —
+                // the left of the camera, the session picker to its right. Only in the input state —
                 // while Claude is mid-run, changing them would be a lever you can't see the effect
                 // of, and the row belongs to the status line.
                 if phase == .typing {
-                    SelectorToggle(label: modelLabel, open: showingPicker,
+                    SelectorToggle(label: modelLabel, open: drawer == .model,
                                    enabled: onPickModel != nil,
-                                   action: onTogglePicker)
+                                   action: { onToggleDrawer(.model) })
                     .padding(.leading, 8)
                 }
                 Spacer(minLength: phase == .typing ? 8 : metrics.centerGap)
                 if phase == .typing {
-                    SelectorPill(title: "Permission mode", options: Picker.modes,
-                                 current: mode, onPick: onPickMode)
+                    // Named after the session it's connected to — "Session" only when there isn't one.
+                    SelectorToggle(label: projectName ?? "Session", open: drawer == .sessions,
+                                   enabled: true, action: { onToggleDrawer(.sessions) })
                         .padding(.trailing, 8)
                 }
                 rightControl
@@ -273,13 +286,21 @@ struct NotchContent: View {
 
             if phase == .typing {
                 typingField.frame(height: metrics.fieldRowHeight).transition(.opacity)
-                if showingPicker {
-                    ModelPickerPanel(model: model, effort: effort,
-                                     enabled: onPickModel != nil,
+                switch drawer {
+                case .model:
+                    ModelPickerPanel(model: model, effort: effort, mode: mode,
+                                     enabled: onPickModel != nil, modeEnabled: modeEnabled,
                                      onPickModel: { onPickModel?($0) },
-                                     onPickEffort: { onPickEffort?($0) })
+                                     onPickEffort: { onPickEffort?($0) },
+                                     onPickMode: { onPickMode?($0) })
                         .frame(height: metrics.pickerHeight, alignment: .top)
                         .transition(.opacity.combined(with: .move(edge: .top)))
+                case .sessions:
+                    SessionPickerPanel(sessions: sessions, currentID: sessionID, onResume: onResume)
+                        .frame(height: metrics.pickerHeight, alignment: .top)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                case .none:
+                    EmptyView()
                 }
             } else if phase != .hidden {
                 caption

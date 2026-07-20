@@ -25,8 +25,102 @@ enum TerminalBridge {
     enum SendResult {
         case sent
         case noTTY           // desktop-app session — nothing to type into
-        case notFound        // the tty is real but no iTerm2/Terminal tab claims it
+        case notFound        // the tty is real but nothing we can drive claims it
         case failed(String)
+    }
+
+    /// How we reach a given session. Resolved by tty, tried in order of capability.
+    ///
+    /// ⚠️ There is NO universal way to type into an arbitrary terminal emulator on macOS. The one
+    /// mechanism that would be — `TIOCSTI`, which injects straight into the tty's line discipline
+    /// and is emulator-agnostic — is **blocked** (`EPERM`, verified 2026-07-20, even for a tty the
+    /// caller owns). So input has to go through whatever control channel each terminal chooses to
+    /// expose, and most expose none.
+    ///
+    /// Hence the order below: **tmux first**, because it's the only route that works in EVERY
+    /// emulator — Ghostty, Warp, Zed, VS Code, Alacritty and the rest have no scripting interface at
+    /// all, but they'll happily host a tmux session, and tmux gives us both text and raw keys.
+    enum Route: Equatable {
+        case tmux(pane: String)   // any emulator, text + raw keys
+        case iterm                // text + raw keys
+        case terminalApp          // text ONLY — `do script` always appends Return
+        case none
+
+        /// Can this route deliver a keystroke with no trailing Return? Permission-mode cycling
+        /// needs it; Terminal.app cannot do it.
+        var canSendKeys: Bool {
+            switch self {
+            case .tmux, .iterm: return true
+            case .terminalApp, .none: return false
+            }
+        }
+
+        var canSend: Bool { self != .none }
+    }
+
+    /// Work out how to reach this session. Cheap paths first: the tmux lookup is one short exec,
+    /// while the AppleScript probes cost ~100ms each — so callers should cache this per session
+    /// rather than recompute it per render.
+    static func route(for session: Session) -> Route {
+        guard session.hasTTY else { return .none }
+        if let pane = tmuxPane(matching: session.tty) { return .tmux(pane: pane) }
+        if appOwnsTTY(session.tty, bundleID: "com.googlecode.iterm2", isITerm: true) { return .iterm }
+        if appOwnsTTY(session.tty, bundleID: "com.apple.Terminal", isITerm: false) { return .terminalApp }
+        return .none
+    }
+
+    /// The tmux pane whose tty matches, or nil if this session isn't inside tmux. Matching on tty is
+    /// exact — it's the same identifier the hook already recorded, so there's no name guessing.
+    private static func tmuxPane(matching tty: String) -> String? {
+        guard let output = shell("/usr/bin/env", ["tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_tty}"]),
+              !output.isEmpty else { return nil }
+        for line in output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2, String(parts[1]) == tty else { continue }
+            return String(parts[0])
+        }
+        return nil
+    }
+
+    private static func appOwnsTTY(_ tty: String, bundleID: String, isITerm: Bool) -> Bool {
+        let inner = isITerm
+            ? """
+                      repeat with s in sessions of t
+                          if tty of s is theTTY then return "yes"
+                      end repeat
+              """
+            : """
+                      if tty of t is theTTY then return "yes"
+              """
+        let script = """
+        set theTTY to "\(escaped(tty))"
+        if application id "\(bundleID)" is running then
+            tell application id "\(bundleID)"
+                repeat with w in windows
+                    repeat with t in tabs of w
+        \(inner)
+                    end repeat
+                end repeat
+            end tell
+        end if
+        return "no"
+        """
+        if case .success(let result) = runScript(script) { return result == "yes" }
+        return false
+    }
+
+    private static func shell(_ launchPath: String, _ args: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launchPath)
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     // MARK: Stop — the one that always works
@@ -41,10 +135,24 @@ enum TerminalBridge {
 
     // MARK: Send
 
-    static func send(_ text: String, to session: Session) -> SendResult {
+    static func send(_ text: String, to session: Session, route: Route? = nil) -> SendResult {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.isEmpty else { return .failed("empty") }
         guard session.hasTTY else { return .noTTY }
+
+        switch route ?? Self.route(for: session) {
+        case .none:
+            return .notFound
+        case .tmux(let pane):
+            // -l is LITERAL: the text is delivered as typed, so a message containing something like
+            // "C-c" can't be reinterpreted as a key name. Enter is sent separately.
+            guard shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", line]) != nil,
+                  shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "Enter"]) != nil
+            else { return .failed("tmux refused the message") }
+            return .sent
+        case .iterm, .terminalApp:
+            break   // the AppleScript below handles both
+        }
 
         let script = """
         set theTTY to "\(escaped(session.tty))"
@@ -95,9 +203,27 @@ enum TerminalBridge {
     /// iTerm2 ONLY. Terminal.app's `do script` always appends Return, which would submit the
     /// sequence as a prompt instead of delivering it as a keypress, so it isn't attempted there.
     @discardableResult
-    static func sendKeys(_ sequence: String, to session: Session, repeated: Int = 1) -> SendResult {
+    static func sendKeys(_ sequence: String, to session: Session, repeated: Int = 1,
+                         route: Route? = nil) -> SendResult {
         guard session.hasTTY else { return .noTTY }
         guard repeated > 0 else { return .sent }
+
+        switch route ?? Self.route(for: session) {
+        case .none, .terminalApp:
+            // Terminal.app's `do script` always appends Return, so a bare keystroke is impossible.
+            return .notFound
+        case .tmux(let pane):
+            // tmux names this key, so we don't have to hand-roll the escape sequence.
+            for _ in 0..<repeated {
+                guard shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "BTab"]) != nil else {
+                    return .failed("tmux refused the keystroke")
+                }
+                usleep(120_000)
+            }
+            return .sent
+        case .iterm:
+            break
+        }
 
         let script = """
         set theTTY to "\(escaped(session.tty))"

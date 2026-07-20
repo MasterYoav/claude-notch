@@ -32,6 +32,13 @@ if let i = args.firstIndex(of: "--send"), i + 2 < args.count {
     exit(0)
 }
 
+if args.contains("--list-sessions") {
+    for e in SessionHistory.recent(limit: 8) {
+        print("  \(e.age.padding(toLength: 5, withPad: " ", startingAt: 0)) \(e.project)  —  \(e.cwd)  [\(e.id.prefix(8))]")
+    }
+    exit(0)
+}
+
 if args.contains("--self-test") {
     SelfTest.run()   // never returns
 }
@@ -101,9 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 store.notchClicked()
-                if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO_PICKER"] != nil {
+                if let which = ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO_PICKER"] {
                     try? await Task.sleep(for: .seconds(0.6))
-                    store.togglePicker()
+                    store.toggleDrawer(which == "sessions" ? .sessions : .model)
                 }
             }
         }

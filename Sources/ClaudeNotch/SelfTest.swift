@@ -158,6 +158,27 @@ enum SelfTest {
         let unknown = Picker.effortIndex("ultracode")
         check("unknown level stays in range", unknown >= 0 && unknown < Picker.efforts.count)
 
+        print("terminal routes")
+        // Terminal.app's `do script` always appends Return, so it can never deliver a bare
+        // keystroke — permission-mode cycling must stay disabled there rather than silently no-op.
+        check("tmux can do both",   TerminalBridge.Route.tmux(pane: "%0").canSend
+                                 && TerminalBridge.Route.tmux(pane: "%0").canSendKeys)
+        check("iTerm2 can do both", TerminalBridge.Route.iterm.canSend
+                                 && TerminalBridge.Route.iterm.canSendKeys)
+        check("Terminal.app: text only", TerminalBridge.Route.terminalApp.canSend
+                                      && !TerminalBridge.Route.terminalApp.canSendKeys)
+        check("no route does nothing", !TerminalBridge.Route.none.canSend
+                                    && !TerminalBridge.Route.none.canSendKeys)
+
+        print("session history")
+        // The project folder name is a LOSSY encoding of the cwd — any directory with a hyphen
+        // decodes wrong — which is why cwd is read from inside the transcript instead.
+        let entry = SessionEntry(id: "abc", cwd: "/Users/me/Developer/claude-notch", modified: Date())
+        check("project name comes from the real cwd", entry.project == "claude-notch")
+        check("fresh session reads as now", entry.age == "now")
+        check("age is compact",
+              SessionEntry(id: "x", cwd: "/p", modified: Date().addingTimeInterval(-7200)).age == "2h")
+
         print("paths")
         // session_id lands in a file path — a traversal attempt must not escape the state directory.
         check("path traversal is neutralised",

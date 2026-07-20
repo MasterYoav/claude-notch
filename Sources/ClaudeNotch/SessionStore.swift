@@ -36,7 +36,13 @@ final class SessionStore {
     /// The model/reasoning drawer is open, growing the notch. Lives HERE rather than as view state
     /// because the window controller hit-tests against the live silhouette — if it didn't know the
     /// notch had grown, the whole drawer would be click-dead.
-    private(set) var showingPicker = false
+    /// Which drawer is open under the input field. Only ever one — two open at once would push the
+    /// notch halfway down the screen.
+    enum Drawer { case none, model, sessions }
+    private(set) var drawer: Drawer = .none
+    /// Snapshotted when the sessions drawer opens: scanning transcripts touches the disk, so it must
+    /// not happen on every render.
+    private(set) var recentSessions: [SessionEntry] = []
 
     var status: Status { notice.map { Status(verb: "", detail: $0) } ?? active?.status ?? Status() }
 
@@ -167,7 +173,7 @@ final class SessionStore {
         phaseToken &+= 1
         if next != .hidden { notice = nil }
         if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
-        if next != .typing { showingPicker = false }
+        if next != .typing { drawer = .none }
     }
 
     private func hide(after seconds: Double) {
@@ -220,13 +226,39 @@ final class SessionStore {
     /// notch goes away — an expanded panel must never outlive what it was showing.
     func collapse() { expanded = false }
 
-    func togglePicker() { showingPicker.toggle() }
+    func toggleDrawer(_ which: Drawer) {
+        if drawer == which { drawer = .none; return }
+        if which == .sessions { recentSessions = SessionHistory.recent() }
+        drawer = which
+    }
+
+    func resume(_ entry: SessionEntry) {
+        drawer = .none
+        setPhase(.hidden)
+        if !SessionHistory.resume(entry) { flash("couldn’t open that session") }
+    }
 
     // MARK: Model / effort / mode
 
+    /// How we can reach the active session, cached — resolving it probes tmux and AppleScript, far
+    /// too costly to redo per render. Keyed by session id + tty so it re-resolves when either moves
+    /// (e.g. the user attaches the session to tmux mid-flight).
+    private var routeCache: (key: String, route: TerminalBridge.Route)?
+
+    var route: TerminalBridge.Route {
+        guard let active, active.hasTTY else { return .none }
+        let key = "\(active.id)@\(active.tty)"
+        if let cached = routeCache, cached.key == key { return cached.route }
+        let resolved = TerminalBridge.route(for: active)
+        routeCache = (key, resolved)
+        return resolved
+    }
+
     /// Can the selectors do anything? They drive the session by typing into its terminal, so a
-    /// session without one gets them disabled rather than silently doing nothing.
-    var canSteer: Bool { active?.hasTTY == true }
+    /// session we can't reach gets them disabled rather than silently doing nothing.
+    var canSteer: Bool { route.canSend }
+    /// Permission mode needs a bare keystroke, which Terminal.app can't deliver.
+    var canCycleMode: Bool { route.canSendKeys }
 
     /// Model and effort aren't reported by any hook, so the displayed value comes from
     /// settings.json — which is exactly where Claude Code saves them when `/model` or `/effort`
@@ -259,7 +291,8 @@ final class SessionStore {
             return
         }
         guard steps > 0 else { return }
-        switch TerminalBridge.sendKeys(TerminalBridge.shiftTab, to: active, repeated: steps) {
+        switch TerminalBridge.sendKeys(TerminalBridge.shiftTab, to: active, repeated: steps,
+                                       route: route) {
         case .sent:      flash("mode → \(value)")
         case .noTTY:     flash("needs a terminal session")
         case .notFound:  flash("couldn’t find its terminal window")
@@ -269,7 +302,7 @@ final class SessionStore {
 
     private func runCommand(_ command: String, note: String) {
         guard let active, active.hasTTY else { flash("needs a terminal session"); return }
-        switch TerminalBridge.send(command, to: active) {
+        switch TerminalBridge.send(command, to: active, route: route) {
         case .sent:      flash(note)
         case .noTTY:     flash("needs a terminal session")
         case .notFound:  flash("couldn’t find its terminal window")
@@ -311,7 +344,7 @@ final class SessionStore {
             return
         }
 
-        switch TerminalBridge.send(line, to: active) {
+        switch TerminalBridge.send(line, to: active, route: route) {
         case .sent:
             // Don't fake a working phase — the session's own UserPromptSubmit hook will raise the
             // notch a beat later, and that's the honest signal that Claude actually received it.
