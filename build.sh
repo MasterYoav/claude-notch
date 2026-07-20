@@ -8,8 +8,15 @@ cd "$(dirname "$0")"
 APP="ClaudeNotch.app"
 CONFIG="${1:-release}"
 
-swift build -c "$CONFIG"
-BIN=".build/$CONFIG/ClaudeNotch"
+# UNIVERSAL=1 builds a fat binary for release — a curl-installed app has to run on Intel Macs too,
+# and the default build is whatever the build machine happens to be.
+if [ "${UNIVERSAL:-0}" = "1" ]; then
+  swift build -c "$CONFIG" --arch arm64 --arch x86_64
+  BIN=".build/apple/Products/$(echo "$CONFIG" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')/ClaudeNotch"
+else
+  swift build -c "$CONFIG"
+  BIN=".build/$CONFIG/ClaudeNotch"
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

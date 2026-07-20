@@ -15,10 +15,29 @@ hover — answer it without leaving what you're doing.
 ## Install
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/MasterYoav/claude-notch/main/install.sh | sh
+```
+
+Universal (Apple Silicon + Intel), macOS 14+. The script downloads the latest release, verifies its
+SHA-256, installs to `/Applications`, adds the hooks, and launches. Read it first — it's short, and
+[it's right here](install.sh).
+
+> **This build is ad-hoc signed, not notarized.** Notarizing needs a paid Apple developer account, so
+> macOS refuses to open the app once it's been downloaded. The installer strips the quarantine
+> attribute to get around that, which is a real Gatekeeper bypass: you're trusting it because you can
+> read the source, not because Apple vouched for it. `CLAUDE_NOTCH_NO_HOOKS=1` installs the app
+> without touching `settings.json`.
+
+### Or build it yourself
+
+```sh
+git clone https://github.com/MasterYoav/claude-notch && cd claude-notch
 ./build.sh                                                    # → ClaudeNotch.app (compiles the icon)
 ./ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks  # wires ~/.claude/settings.json
 open ClaudeNotch.app
 ```
+
+Nothing is downloaded and no quarantine bit is ever set, so Gatekeeper never comes into it.
 
 `--install-hooks` backs `settings.json` up first (`settings.json.notch-backup-<timestamp>`), leaves
 every other hook alone, and can be undone with `--uninstall-hooks`. Restart any Claude Code sessions
