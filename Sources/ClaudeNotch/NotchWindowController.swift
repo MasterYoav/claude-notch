@@ -89,9 +89,37 @@ final class NotchWindowController {
         panel.collectionBehavior = Self.collectionBehavior
         let host = NotchHostingView(store: store, metrics: metrics)
         host.frame = NSRect(origin: .zero, size: frame.size)
+        host.onRightClick = { [weak self] in self?.confirmQuit() }
         panel.contentView = host
         self.panel = panel
         self.host = host
+    }
+
+    /// Right-clicking the notch asks whether to quit.
+    ///
+    /// The panel is `.nonactivatingPanel` and the app is an accessory, so it normally can't come
+    /// forward — without activating first, the alert would appear BEHIND whatever the user is
+    /// working in and look like a hang. Quitting also releases the approval-gate flock (the kernel
+    /// does that for us), so no held tool call can outlive the app.
+    func confirmQuitForTest() { confirmQuit() }
+
+    private func confirmQuit() {
+        let alert = NSAlert()
+        alert.messageText = "Close Claude Notch?"
+        alert.informativeText = """
+            The notch will stop showing your Claude Code sessions.
+
+            Your hooks stay installed — reopen the app and it picks up where it left off. To remove \
+            the hooks entirely, run ClaudeNotch --uninstall-hooks.
+            """
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Close")     // first button = default = return key
+        alert.addButton(withTitle: "Cancel")
+
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSApp.terminate(nil)
+        }
     }
 
     /// Esc is LOCAL-ONLY, and must stay that way: a GLOBAL keyDown monitor needs Accessibility and a
@@ -499,11 +527,19 @@ final class NotchPanel: NSPanel {
 final class NotchHostingView: NSHostingView<NotchView> {
     private let store: SessionStore
     private var metrics: NotchMetrics
+    /// Right-click → quit. SwiftUI gestures don't see the right button, so it's caught here.
+    var onRightClick: (() -> Void)?
 
     init(store: SessionStore, metrics: NotchMetrics) {
         self.store = store
         self.metrics = metrics
         super.init(rootView: NotchView(store: store, metrics: metrics))
+    }
+
+    /// The app has no Dock icon and no menu bar, so this is the ONLY way to quit it short of
+    /// killing the process — worth keeping wired up.
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?()
     }
 
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("not implemented") }

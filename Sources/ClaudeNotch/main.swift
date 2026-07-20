@@ -158,6 +158,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Debug affordance: open a state directly so the layout can be photographed without a
         // click (computer-use can't target an LSUIElement app). Drives the real code path.
+        if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO"] == "quit" {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                controller.confirmQuitForTest()
+            }
+        }
+
         if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO"] == "typing" {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
