@@ -15,7 +15,7 @@ hover — answer it without leaving what you're doing.
 ## Install
 
 ```sh
-./build.sh                                                    # → ClaudeNotch.app
+./build.sh                                                    # → ClaudeNotch.app (compiles the icon)
 ./ClaudeNotch.app/Contents/MacOS/ClaudeNotch --install-hooks  # wires ~/.claude/settings.json
 open ClaudeNotch.app
 ```
@@ -27,6 +27,14 @@ that were already running — hooks are read at session start.
 To launch it at login: System Settings → General → Login Items → add `ClaudeNotch.app`.
 
 Requires macOS 14+. A Mac without a notch gets the same overlay as a pill under the menu bar.
+
+The app icon is `ClaudeNotch.icon`, an Icon Composer document. `build.sh` compiles it with `actool`,
+which emits both a modern `Assets.car` and a legacy `.icns` so the icon still resolves on systems
+older than the one it was authored for. Two things actool is silently fussy about, both found the
+hard way: the `.icon` must be passed **directly** (not placed inside an `.xcassets`), and
+`--minimum-deployment-target` must be **26.0** regardless of the app's own `LSMinimumSystemVersion` —
+below that it reports success and produces no files at all. Building without the `.icon` present is
+fine; you just get no icon.
 
 ## How it works
 
