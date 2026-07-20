@@ -168,6 +168,7 @@ struct NotchView: View {
                      terminal: store.currentTerminal,
                      onPickTerminal: { store.setTerminal($0) },
                      autoPeek: store.autoPeek,
+                     usage: store.usage,
                      menu: store.menu,
                      onChoose: { store.choose($0) },
                      metrics: metrics,
@@ -218,6 +219,8 @@ struct NotchContent: View {
     var onPickTerminal: (String?) -> Void = { _ in }
     /// The notch has auto-opened to announce a new attention event, no hover needed.
     var autoPeek: Bool = false
+    /// The active session's context-window usage — drives the context meter in the caption.
+    var usage: SessionUsage? = nil
     /// A numbered choice dialog scraped off the terminal screen — its options become the button row.
     var menu: TUIMenu? = nil
     var onChoose: (TUIMenu.Option) -> Void = { _ in }
@@ -521,8 +524,10 @@ struct NotchContent: View {
                     .lineLimit(1).truncationMode(.middle)
                     .contentTransition(.interpolate)
             }
-            if let project {
+            if project != nil || usage != nil {
                 Spacer(minLength: 8)
+            }
+            if let project {
                 // Pinned right, dimmer than the status, and it holds its width against a long
                 // detail line — knowing WHICH session you're about to stop matters more than
                 // seeing the last few characters of a file path.
@@ -531,6 +536,9 @@ struct NotchContent: View {
                     .foregroundStyle(.white.opacity(0.38))
                     .lineLimit(1)
                     .layoutPriority(1)
+            }
+            if let usage {
+                ContextMeter(usage: usage).layoutPriority(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -669,6 +677,39 @@ struct NotchContent: View {
         case .blocked: return "Claude needs you. \(status.detail)"
         case .done:    return "Claude finished"
         }
+    }
+}
+
+// MARK: - Context meter
+
+/// A slim capsule bar + percent showing how full the session's context window is — a live read on
+/// how close it is to the auto-compaction the notch already announces. Tints calm→amber→red as it
+/// fills, so a glance says whether you're near the edge.
+struct ContextMeter: View {
+    let usage: SessionUsage
+
+    private var tint: Color {
+        switch usage.fraction {
+        case ..<0.7:  return Color(white: 0.75)
+        case ..<0.9:  return Color(red: 0.98, green: 0.75, blue: 0.30)
+        default:      return Glow.blocked[1]
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Capsule()
+                .fill(.white.opacity(0.14))
+                .frame(width: 26, height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(tint).frame(width: 26 * max(0.04, usage.fraction))
+                }
+            Text("\(usage.percent)%")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .fixedSize()
+        .help("Context window ~\(usage.percent)% full (\(usage.context / 1000)k of \(SessionUsage.window / 1000)k tokens)")
     }
 }
 

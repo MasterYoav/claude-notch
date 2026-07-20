@@ -229,6 +229,27 @@ enum SelfTest {
         check("a scrolled-away dialog is dead",
               TUIMenu.parse("q\n❯ 1. a\n  2. b\n" + String(repeating: "later output\n", count: 6)) == nil)
 
+        print("token usage")
+        // The current context footprint is the LATEST turn's input side (input + both cache reads),
+        // because every turn resends the whole context. A later turn must win over an earlier one.
+        let transcript = [
+            Substring(#"{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":2000,"output_tokens":40}}}"#),
+            Substring(#"{"type":"user","message":{"role":"user","content":"hi"}}"#),
+            Substring(#"{"type":"assistant","message":{"usage":{"input_tokens":9,"cache_read_input_tokens":90000,"cache_creation_input_tokens":10000,"output_tokens":120}}}"#),
+        ]
+        let u = SessionUsage.parse(transcriptLines: transcript)
+        check("reads the latest turn's context", u?.context == 100009)
+        check("keeps the latest output", u?.output == 120)
+        check("percent is against the 200k window", u?.percent == 50)
+        check("a transcript with no usage yields nil",
+              SessionUsage.parse(transcriptLines: [Substring(#"{"type":"user"}"#)]) == nil)
+        // Cache-read heavy turns still count — a resumed session is mostly cache-read, and ignoring
+        // it would read as an almost-empty window when it's actually nearly full.
+        check("never exceeds 100%",
+              SessionUsage(context: 500_000, output: 0).percent == 100)
+        check("the bar never fully empties at low usage",
+              SessionUsage(context: 100, output: 0).fraction < 0.01)
+
         print("session history")
         // The project folder name is a LOSSY encoding of the cwd — any directory with a hyphen
         // decodes wrong — which is why cwd is read from inside the transcript instead.
