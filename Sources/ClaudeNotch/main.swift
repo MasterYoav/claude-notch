@@ -101,6 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 store.notchClicked()
+                if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DEMO_PICKER"] != nil {
+                    try? await Task.sleep(for: .seconds(0.6))
+                    store.togglePicker()
+                }
             }
         }
 

@@ -148,6 +148,16 @@ enum SelfTest {
               Picker.modes.allSatisfy { a in Picker.modes.allSatisfy { b in
                   (Picker.cycleSteps(from: a.value, to: b.value) ?? -1) < Picker.modes.count } })
 
+        print("reasoning scale")
+        // The slider indexes straight into this array, so its ORDER is the scale — a reorder would
+        // silently move every level one notch.
+        check("scale is ascending", Picker.efforts.map(\.value) == ["low", "medium", "high", "xhigh"])
+        check("round-trips through the slider index",
+              Picker.efforts.allSatisfy { Picker.efforts[Picker.effortIndex($0.value)].value == $0.value })
+        // An unknown level must land somewhere sane rather than crash the slider's array access.
+        let unknown = Picker.effortIndex("ultracode")
+        check("unknown level stays in range", unknown >= 0 && unknown < Picker.efforts.count)
+
         print("paths")
         // session_id lands in a file path — a traversal attempt must not escape the state directory.
         check("path traversal is neutralised",

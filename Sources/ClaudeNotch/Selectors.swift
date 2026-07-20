@@ -39,12 +39,20 @@ enum Picker {
         Option(value: "haiku", label: "Haiku"),
     ]
 
+    /// IN ASCENDING ORDER — the reasoning slider indexes straight into this, so the order is the
+    /// scale. `max` and `ultracode` are deliberately absent: Claude Code documents both as
+    /// session-only, and a slider that silently means something different at its top end is worse
+    /// than a shorter slider.
     static let efforts = [
         Option(value: "low", label: "low"),
         Option(value: "medium", label: "medium"),
         Option(value: "high", label: "high"),
         Option(value: "xhigh", label: "xhigh"),
     ]
+
+    static func effortIndex(_ value: String) -> Int {
+        efforts.firstIndex { $0.value == value } ?? 2      // default to "high"
+    }
 
     /// IN CYCLE ORDER — the index is what the Shift-Tab arithmetic counts with, so this array's
     /// order is load-bearing, not cosmetic. Values are Claude Code's `permission_mode` strings;
@@ -63,6 +71,103 @@ enum Picker {
         guard let from = modes.firstIndex(where: { $0.value == current }),
               let to = modes.firstIndex(where: { $0.value == target }) else { return nil }
         return (to - from + modes.count) % modes.count
+    }
+}
+
+/// The model picker's drop-down: the models, and the reasoning scale beneath them — one control,
+/// because effort only means anything relative to the model you picked.
+///
+/// Drawn INLINE (the notch grows to fit) rather than in a real popover. A popover anchored to a
+/// borderless non-activating panel is exactly the fiddly case, and growing the shell is both
+/// reliable and how the rest of the notch already behaves.
+struct ModelPickerPanel: View {
+    let model: String
+    let effort: String
+    let enabled: Bool
+    let onPickModel: (String) -> Void
+    let onPickEffort: (String) -> Void
+
+    /// Local, so dragging the slider is smooth — the session is only told on release. Sending a
+    /// `/effort` command per intermediate value would spray four commands across one drag.
+    @State private var draft: Double = 2
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                ForEach(Picker.models) { option in
+                    Button { onPickModel(option.value) } label: {
+                        Text(option.label)
+                            .font(.system(size: 11, weight: option.value == model ? .semibold : .regular))
+                            .foregroundStyle(option.value == model ? .black.opacity(0.85) : .white.opacity(0.7))
+                            .padding(.horizontal, 11).padding(.vertical, 4)
+                            .background(Capsule().fill(option.value == model
+                                                       ? AnyShapeStyle(Glow.claude)
+                                                       : AnyShapeStyle(.white.opacity(0.10))))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Text("Reasoning")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .fixedSize()
+                Slider(value: $draft,
+                       in: 0...Double(Picker.efforts.count - 1),
+                       step: 1,
+                       onEditingChanged: { editing in
+                           // Fire on RELEASE only.
+                           guard !editing else { return }
+                           onPickEffort(Picker.efforts[Int(draft.rounded())].value)
+                       })
+                    .controlSize(.mini)
+                    .tint(Glow.claude)
+                Text(Picker.efforts[Int(draft.rounded())].label)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 42, alignment: .leading)
+            }
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .onAppear { draft = Double(Picker.effortIndex(effort)) }
+        .onChange(of: effort) { _, new in draft = Double(Picker.effortIndex(new)) }
+    }
+}
+
+/// A pill that toggles something open rather than opening a menu — used for the model, whose
+/// drop-down is `ModelPickerPanel` and has to be drawn inline.
+struct SelectorToggle: View {
+    let label: String
+    let open: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .rotationEffect(.degrees(open ? 180 : 0))
+                    .opacity(0.5)
+            }
+            .foregroundStyle(.white.opacity(enabled ? 0.8 : 0.3))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(.white.opacity(open ? 0.16 : 0.10)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .help(enabled ? "Model and reasoning"
+                      : "Needs a terminal session — the desktop app can't be typed into")
     }
 }
 

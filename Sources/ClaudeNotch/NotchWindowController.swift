@@ -174,7 +174,10 @@ final class NotchWindowController {
     private var canvasSize: CGSize {
         let phases: [NotchPhase] = [.working, .blocked, .done, .typing]
         let maxW = phases.map { metrics.size(for: $0).width }.max() ?? 400
-        let maxH = phases.map { metrics.size(for: $0).height }.max() ?? 100
+        // The drawer is the tallest the notch ever gets — the canvas never resizes per state, so it
+        // has to be sized for the maximum or the open picker would clip at the window edge.
+        let maxH = max(phases.map { metrics.size(for: $0).height }.max() ?? 100,
+                       metrics.size(for: .typing, showingPicker: true).height)
         return CGSize(width: maxW + Self.canvasHSlack, height: maxH + Self.canvasVSlack)
     }
 
@@ -276,7 +279,8 @@ final class NotchWindowController {
         let swell = (hovering && store.phase == .hidden) || (store.hovering && compact)
         let s = swell ? metrics.hoverSize
                       : metrics.size(for: store.phase, expanded: store.expanded,
-                                     showingButtons: store.showsApprovalButtons)
+                                     showingButtons: store.showsApprovalButtons,
+                                     showingPicker: store.showingPicker)
         let p = NSEvent.mouseLocation                        // origin bottom-left
         let localX = p.x - (screen.frame.midX - s.width / 2)
         let depthFromTop = screen.frame.maxY - p.y           // 0 at the bezel, increasing downward

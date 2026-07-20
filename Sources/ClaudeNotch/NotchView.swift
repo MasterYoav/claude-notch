@@ -35,6 +35,7 @@ struct NotchMetrics: Equatable {
     var bottomPad: CGFloat { 5 }
     var fieldRowHeight: CGFloat { 30 }
     var buttonRowHeight: CGFloat { 30 }        // the Approve / Deny row, revealed on hover
+    var pickerHeight: CGFloat { 62 }           // model row + reasoning slider, opened under the field
 
     var expandedWidth: CGFloat { max(baseWidth + 190, 400) }
     var typingWidth: CGFloat { max(baseWidth + 260, 500) }
@@ -62,7 +63,8 @@ struct NotchMetrics: Equatable {
 
     /// `showingButtons` grows the notch DOWN to make room for the approval row — the caption stays
     /// exactly where it was so the message doesn't jump when the buttons appear under it.
-    func size(for phase: NotchPhase, expanded: Bool = true, showingButtons: Bool = false) -> CGSize {
+    func size(for phase: NotchPhase, expanded: Bool = true, showingButtons: Bool = false,
+              showingPicker: Bool = false) -> CGSize {
         switch phase {
         case .hidden:
             // Retract target: the EXACT hardware cutout, so the black shell merges into the real
@@ -75,7 +77,9 @@ struct NotchMetrics: Equatable {
             let buttons = showingButtons ? buttonRowHeight : 0
             return CGSize(width: expandedWidth, height: baseHeight + captionHeight + buttons + bottomPad)
         case .typing:
-            return CGSize(width: typingWidth, height: baseHeight + fieldRowHeight + bottomPad + 4)
+            let picker = showingPicker ? pickerHeight : 0
+            return CGSize(width: typingWidth,
+                          height: baseHeight + fieldRowHeight + picker + bottomPad + 4)
         }
     }
 
@@ -114,6 +118,8 @@ struct NotchView: View {
                      onPickModel: store.canSteer ? { store.setModel($0) } : nil,
                      onPickEffort: store.canSteer ? { store.setEffort($0) } : nil,
                      onPickMode: store.canSteer ? { store.setMode($0) } : nil,
+                     showingPicker: store.showingPicker,
+                     onTogglePicker: { store.togglePicker() },
                      metrics: metrics,
                      onStop: { store.stop() },
                      onSubmit: { store.submit($0) },
@@ -142,6 +148,8 @@ struct NotchContent: View {
     var onPickModel: ((String) -> Void)? = nil
     var onPickEffort: ((String) -> Void)? = nil
     var onPickMode: ((String) -> Void)? = nil
+    var showingPicker: Bool = false
+    var onTogglePicker: () -> Void = {}
     let metrics: NotchMetrics
     var onStop: () -> Void = {}
     var onSubmit: (String) -> Void = { _ in }
@@ -160,8 +168,10 @@ struct NotchContent: View {
         let compact = phase != .hidden && phase != .typing && !expanded
         let swell = hovering && (phase == .hidden || compact)
         let showButtons = ask != nil && expanded && phase == .blocked
+        let showPicker = showingPicker && phase == .typing
         let size  = swell ? metrics.hoverSize
-                          : metrics.size(for: phase, expanded: expanded, showingButtons: showButtons)
+                          : metrics.size(for: phase, expanded: expanded,
+                                         showingButtons: showButtons, showingPicker: showPicker)
         let radii = swell ? metrics.hoverRadii
                           : metrics.radii(for: phase, expanded: expanded)
         let visible = phase != .hidden
@@ -206,6 +216,7 @@ struct NotchContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(morph, value: phase)
         .animation(morph, value: expanded)
+        .animation(morph, value: showingPicker)
         .animation(hoverMorph, value: hovering)
         .onChange(of: phase) { _, next in
             if next == .typing {
@@ -242,19 +253,16 @@ struct NotchContent: View {
                 // while Claude is mid-run, changing them would be a lever you can't see the effect
                 // of, and the row belongs to the status line.
                 if phase == .typing {
-                    SelectorPill(title: "Model", options: Picker.models,
-                                 current: model, onPick: onPickModel)
-                        .padding(.leading, 8)
+                    SelectorToggle(label: modelLabel, open: showingPicker,
+                                   enabled: onPickModel != nil,
+                                   action: onTogglePicker)
+                    .padding(.leading, 8)
                 }
                 Spacer(minLength: phase == .typing ? 8 : metrics.centerGap)
                 if phase == .typing {
-                    HStack(spacing: 6) {
-                        SelectorPill(title: "Effort", options: Picker.efforts,
-                                     current: effort, onPick: onPickEffort)
-                        SelectorPill(title: "Permission mode", options: Picker.modes,
-                                     current: mode, onPick: onPickMode)
-                    }
-                    .padding(.trailing, 8)
+                    SelectorPill(title: "Permission mode", options: Picker.modes,
+                                 current: mode, onPick: onPickMode)
+                        .padding(.trailing, 8)
                 }
                 rightControl
                     .frame(width: metrics.controlSlot, height: metrics.controlSlot)
@@ -265,6 +273,14 @@ struct NotchContent: View {
 
             if phase == .typing {
                 typingField.frame(height: metrics.fieldRowHeight).transition(.opacity)
+                if showingPicker {
+                    ModelPickerPanel(model: model, effort: effort,
+                                     enabled: onPickModel != nil,
+                                     onPickModel: { onPickModel?($0) },
+                                     onPickEffort: { onPickEffort?($0) })
+                        .frame(height: metrics.pickerHeight, alignment: .top)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             } else if phase != .hidden {
                 caption
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -415,6 +431,13 @@ struct NotchContent: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The pill carries both values — the picker merged them, so the label has to say both or the
+    /// reasoning level becomes invisible until you open the drawer.
+    private var modelLabel: String {
+        let name = Picker.models.first { $0.value == model }?.label ?? model
+        return "\(name) · \(effort)"
     }
 
     private var verbGradient: LinearGradient {

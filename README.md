@@ -71,6 +71,33 @@ and the `Stop` hook hands it over the moment Claude finishes — the one point w
 accept new input from a hook. So "type a follow-up while it works" works everywhere; "interrupt an
 already-idle desktop session" does not, and the notch tells you so rather than swallowing it.
 
+### Model, reasoning and permission mode
+
+The input row carries two controls. **Model** opens a drawer with the models and a **reasoning
+slider** underneath — one control, because an effort level only means something relative to the
+model it applies to. **Permission mode** is a separate pill on the right.
+
+All three drive the *live* session by typing into its terminal, so they're disabled when the session
+has none. What each one does was established against a real Claude Code session, not from the docs:
+
+| Control | Mechanism | Works in |
+|---|---|---|
+| Model | `/model <name>` | iTerm2, Terminal.app |
+| Reasoning | `/effort <level>` | iTerm2, Terminal.app |
+| Permission mode | Shift-Tab (`ESC [ Z`) | **iTerm2 only** |
+
+`/permission-mode` does not exist — Claude Code answers "Unknown command". The only handle on mode is
+the TUI's Shift-Tab cycle (`manual → accept edits → plan → auto`), which needs a keystroke with no
+trailing newline. iTerm2 can send that; Terminal.app's `do script` always appends Return.
+
+Because mode is a *cycle*, reaching a specific one means pressing (target − current) times, which
+relies on knowing the current mode. That comes from the hooks and refreshes on every tool call — if
+you change mode by hand mid-turn the next pick can land a step off until a tool call resyncs it. It
+refuses to move at all from an unknown mode rather than risk cycling you into `auto`.
+
+Model and reasoning also persist as your default for new sessions. That's Claude Code's own
+behaviour, not something Claude Notch adds.
+
 ### Approving from the notch
 
 Off by default. Turn it on per-tool:

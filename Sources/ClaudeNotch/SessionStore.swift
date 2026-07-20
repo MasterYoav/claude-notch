@@ -33,6 +33,10 @@ final class SessionStore {
     /// around the real cutout — and only a press opens the status line, STOP and the buttons.
     /// Leaving the notch closes it again, so it can never be left stuck open.
     private(set) var expanded = false
+    /// The model/reasoning drawer is open, growing the notch. Lives HERE rather than as view state
+    /// because the window controller hit-tests against the live silhouette — if it didn't know the
+    /// notch had grown, the whole drawer would be click-dead.
+    private(set) var showingPicker = false
 
     var status: Status { notice.map { Status(verb: "", detail: $0) } ?? active?.status ?? Status() }
 
@@ -163,6 +167,7 @@ final class SessionStore {
         phaseToken &+= 1
         if next != .hidden { notice = nil }
         if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
+        if next != .typing { showingPicker = false }
     }
 
     private func hide(after seconds: Double) {
@@ -214,6 +219,8 @@ final class SessionStore {
     /// Back to compact. Called when the cursor leaves the open panel, on Esc, and whenever the
     /// notch goes away — an expanded panel must never outlive what it was showing.
     func collapse() { expanded = false }
+
+    func togglePicker() { showingPicker.toggle() }
 
     // MARK: Model / effort / mode
 
