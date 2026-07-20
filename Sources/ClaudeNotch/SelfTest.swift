@@ -271,6 +271,30 @@ enum SelfTest {
         check("the bar never fully empties at low usage",
               SessionUsage(context: 100, output: 0).fraction < 0.01)
 
+        print("session cost")
+        // Cost sums every turn priced by THAT turn's model — a session that switches models mustn't
+        // be flat-rated. Two turns: 1M output on Opus ($75) + 1M output on Haiku ($4) = $79.
+        let costLines = [
+            Substring(#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":0,"output_tokens":1000000}}}"#),
+            Substring(#"{"type":"user","message":{"content":"hi"}}"#),
+            Substring(#"{"type":"assistant","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":0,"output_tokens":1000000}}}"#),
+        ]
+        let cost = SessionCost.parse(transcriptLines: costLines)
+        check("output tokens accumulate", cost?.outputTokens == 2_000_000)
+        check("each turn priced by its own model", (cost?.dollars ?? 0) == 79.0)
+        check("no usage yields nil cost",
+              SessionCost.parse(transcriptLines: [Substring(#"{"type":"user"}"#)]) == nil)
+        // Model classification drives the price — a misclassified model would misprice every token.
+        check("opus is premium", Pricing.forModel("claude-opus-4-8") == .premium)
+        check("sonnet is mid",   Pricing.forModel("claude-sonnet-5") == .mid)
+        check("haiku is cheap",  Pricing.forModel("claude-haiku-4-5") == .cheap)
+        check("unknown model falls back to premium (never under-counts)",
+              Pricing.forModel("claude-something-new") == .premium)
+        // Cache reads are ~10× cheaper than fresh input on premium — the split has to be applied,
+        // not lumped, or a mostly-cached session reads as far pricier than it is.
+        check("cache tiers price separately",
+              Pricing.premium.cost(input: 0, output: 0, cacheWrite: 0, cacheRead: 1_000_000) == 1.5)
+
         print("session history")
         // The project folder name is a LOSSY encoding of the cwd — any directory with a hyphen
         // decodes wrong — which is why cwd is read from inside the transcript instead.
