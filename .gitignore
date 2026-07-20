@@ -2,3 +2,6 @@
 ClaudeNotch.app/
 .DS_Store
 dist/
+.tokensave
+.swiftpm/
+.claude/
