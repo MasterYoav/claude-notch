@@ -172,6 +172,8 @@ struct ModelPickerPanel: View {
 struct SettingsPanel: View {
     let terminal: String?               // nil = whatever macOS defaults to
     let onPickTerminal: (String?) -> Void
+    var soundAlerts: Bool = false
+    var onToggleSound: (Bool) -> Void = { _ in }
 
     /// Resolved once on appear — `urlForApplication` hits Launch Services, too much to redo on every
     /// re-render (a pick tap re-renders this whole panel).
@@ -190,6 +192,16 @@ struct SettingsPanel: View {
                     }
                 }
             }
+
+            Toggle(isOn: Binding(get: { soundAlerts }, set: onToggleSound)) {
+                Text("Sound alerts")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Glow.claude)
+            .help("Play a sound when a session needs you or finishes")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {

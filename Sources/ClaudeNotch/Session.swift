@@ -199,6 +199,11 @@ struct NotchConfig: Codable, Equatable {
     /// all). Off by default; Optional so older config files still decode (see `Session.mode`).
     var logEvents: Bool?
 
+    /// Play a system sound when a session needs you (blocked) or finishes (done). OFF by default —
+    /// an unprompted noise is exactly the thing to opt into. Optional so older config files still
+    /// decode (see `Session.mode`).
+    var soundAlerts: Bool?
+
     /// After this many unanswered holds the gate switches itself off — see `Hook.gate`.
     static let holdsBeforeGivingUp = 3
 
