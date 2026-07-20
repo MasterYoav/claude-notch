@@ -171,6 +171,7 @@ struct NotchView: View {
                      onToggleSound: { store.setSoundAlerts($0) },
                      autoPeek: store.autoPeek,
                      usage: store.usage,
+                     subagents: store.subagentCount,
                      menu: store.menu,
                      onChoose: { store.choose($0) },
                      metrics: metrics,
@@ -226,6 +227,8 @@ struct NotchContent: View {
     var autoPeek: Bool = false
     /// The active session's context-window usage — drives the context meter in the caption.
     var usage: SessionUsage? = nil
+    /// How many delegated subagents are running — shows a badge in the caption when non-zero.
+    var subagents: Int = 0
     /// A numbered choice dialog scraped off the terminal screen — its options become the button row.
     var menu: TUIMenu? = nil
     var onChoose: (TUIMenu.Option) -> Void = { _ in }
@@ -530,8 +533,11 @@ struct NotchContent: View {
                     .lineLimit(1).truncationMode(.middle)
                     .contentTransition(.interpolate)
             }
-            if project != nil || usage != nil {
+            if project != nil || usage != nil || subagents > 0 {
                 Spacer(minLength: 8)
+            }
+            if subagents > 0 {
+                SubagentBadge(count: subagents).layoutPriority(1)
             }
             if let project {
                 // Pinned right, dimmer than the status, and it holds its width against a long
@@ -683,6 +689,28 @@ struct NotchContent: View {
         case .blocked: return "Claude needs you. \(status.detail)"
         case .done:    return "Claude finished"
         }
+    }
+}
+
+// MARK: - Subagent badge
+
+/// A small badge shown while the session has delegated `Task` subagents running — the work is
+/// happening one level down, and this says so (with a count when there's more than one).
+struct SubagentBadge: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "circle.hexagongrid.fill")
+                .font(.system(size: 8))
+            Text(count > 1 ? "\(count) agents" : "subagent")
+                .font(.system(size: 10, weight: .medium))
+        }
+        .foregroundStyle(Glow.claude)
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(Glow.claude.opacity(0.14)))
+        .fixedSize()
+        .help(count > 1 ? "\(count) subagents running" : "a subagent is running")
     }
 }
 
