@@ -1,0 +1,43 @@
+Claude Notch
+Copyright (c) 2026
+
+This program is free software under the GNU Affero General Public License v3.0.
+See LICENSE for the full text.
+
+---------------------------------------------------------------------------
+Third-party code
+---------------------------------------------------------------------------
+
+Claude Notch's notch overlay is derived from **Sentient OS** ("Notch Magic"),
+Copyright (c) Sentient OS Labs, licensed under the GNU AGPL-3.0.
+
+    https://github.com/Sentient-OS-Labs/sentient-os
+
+Because Claude Notch incorporates AGPL-3.0 code, Claude Notch as a whole is
+licensed under the AGPL-3.0. Distributing it — or offering it over a network —
+requires making the complete corresponding source available under the same
+license. Sentient OS Labs offers separate commercial licensing for use without
+those obligations (jesai@sentient-os.ai).
+
+Files taken VERBATIM from Sentient OS:
+
+  Sources/ClaudeNotch/NotchShape.swift    ← Notch Magic/NotchShape.swift
+  Sources/ClaudeNotch/NotchSpace.swift    ← Notch Magic/NotchSpace.swift
+
+Files ADAPTED from Sentient OS (structure, window mechanics and the specific
+fixes their documentation records; the Claude-facing behaviour is new):
+
+  Sources/ClaudeNotch/NotchWindowController.swift ← Notch Magic/NotchWindowController.swift
+  Sources/ClaudeNotch/NotchView.swift             ← Notch Magic/NotchView.swift
+  Sources/ClaudeNotch/ClaudeMark.swift            ← Notch Magic/SpinningLogo.swift (layering only)
+
+Sentient OS in turn credits **DynamicNotch** for the original notch silhouette,
+the fixed-canvas overlay approach, and the SkyLight space technique.
+
+Files written for Claude Notch, with no upstream counterpart:
+
+  Session.swift · Hook.swift · SessionStore.swift · TerminalBridge.swift
+  Installer.swift · Glow.swift · SelfTest.swift · main.swift
+
+"Claude" and the Claude mark are trademarks of Anthropic. This is an unofficial
+community add-on and is not affiliated with or endorsed by Anthropic.
