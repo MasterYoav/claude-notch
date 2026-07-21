@@ -199,7 +199,9 @@ final class SessionStore {
     /// stale meter never rides a new session.
     private func refreshUsage() {
         guard let active else { usage = nil; usageID = nil; return }
-        if active.id != usageID { usage = nil; usageID = active.id }        // new session — drop stale
+        // A new session drops the stale meter AND forces an immediate re-read — otherwise the 2s
+        // throttle below could leave the switched-to session's meter blank for up to two seconds.
+        if active.id != usageID { usage = nil; usageID = active.id; lastUsageAt = .distantPast }
         guard Date().timeIntervalSince(lastUsageAt) > 2 else { return }
         lastUsageAt = Date()
         let id = active.id
@@ -398,6 +400,10 @@ final class SessionStore {
         guard r.canSendKeys else { return }    // capture works exactly where keys do: tmux/iTerm2
         // The capture execs tmux / runs AppleScript — off the main actor, the notch keeps animating.
         let screen = await Task.detached { TerminalBridge.capture(session, route: r) }.value
+        // The active session can switch WHILE the capture is in flight. Acting on this screen now
+        // would pin a menu to the wrong session — and `choose` would then fire a keystroke into a
+        // terminal the user never saw the dialog in. Drop a stale read.
+        guard active?.id == session.id else { return }
         guard let screen else { return }
         if let found = TUIMenu.parse(screen) { menuFound(found) }
         else if menu != nil { menuGone() }
