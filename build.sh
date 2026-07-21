@@ -62,7 +62,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>        <string>dev.claudenotch.app</string>
     <key>CFBundleExecutable</key>        <string>ClaudeNotch</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION:-0.0.0-dev}</string>
     <key>LSMinimumSystemVersion</key>    <string>14.0</string>
 $ICON_KEYS
     <!-- Agent app: no Dock icon, no menu bar. The notch is the whole UI. -->
