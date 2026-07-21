@@ -95,6 +95,9 @@ enum SelfTest {
         check("only listed tools are gated",
               NotchConfig(approveTools: ["Bash"]).gates("Bash")
               && !NotchConfig(approveTools: ["Bash"]).gates("Read"))
+        // Sound is an unprompted side effect — it must stay off until explicitly opted into, and a
+        // config file that predates the field (nil) must read as off, not on.
+        check("sound alerts off by default", NotchConfig().soundAlerts != true)
 
         print("session picking")
         func s(_ id: String, _ state: String, _ updated: Double, ask: Ask? = nil) -> Session {

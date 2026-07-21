@@ -255,8 +255,17 @@ final class SessionStore {
         if next == .done { hide(after: 2.0) }
         // Announce the event by popping open on its own — a permission ask stays out long enough to
         // read and click; a finish just flashes its caption alongside the green retract.
-        if next == .blocked { popOpen(for: 10) }
-        else if next == .done { popOpen(for: 2) }
+        if next == .blocked { popOpen(for: 10); playAlert(.blocked) }
+        else if next == .done { popOpen(for: 2); playAlert(.done) }
+    }
+
+    /// A system sound for an attention event — opt-in (`config.soundAlerts`), so silence is the
+    /// default. Reads config per event: these fire rarely and the file is tiny. `blocked` gets an
+    /// alerting tone, `done` a softer completion chime.
+    private func playAlert(_ phase: NotchPhase) {
+        guard NotchConfig.load().soundAlerts == true else { return }
+        let name: NSSound.Name = phase == .blocked ? "Funk" : "Glass"
+        NSSound(named: name)?.play()
     }
 
     /// Auto-open the notch for `seconds`, then retract — unless a newer pop or a phase change has
@@ -392,9 +401,11 @@ final class SessionStore {
 
     private func menuFound(_ found: TUIMenu) {
         if found.sameChoice(as: menu) { menu = found; return }   // just the cursor moving
+        let isNew = menu == nil
         menu = found
         setPhase(.blocked)
         popOpen(for: 20)
+        if isNew { playAlert(.blocked) }   // a fresh dialog is an attention event, same as a hook ask
     }
 
     /// The dialog left the screen — answered in the terminal, or cancelled. Fall back to whatever
@@ -462,6 +473,17 @@ final class SessionStore {
         var config = NotchConfig.load()
         config.terminalApp = bundleID
         config.save()
+    }
+
+    /// Whether a system sound plays on an attention event. Read from config per access — the
+    /// settings drawer is rarely open.
+    var soundAlerts: Bool { NotchConfig.load().soundAlerts == true }
+
+    func setSoundAlerts(_ on: Bool) {
+        var config = NotchConfig.load()
+        config.soundAlerts = on
+        config.save()
+        if on { NSSound(named: "Glass")?.play() }   // a preview, so the toggle isn't a silent guess
     }
 
     // MARK: Model / effort / mode

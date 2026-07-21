@@ -43,7 +43,7 @@ struct NotchMetrics: Equatable {
         case .none:     return 0
         case .model:    return 58
         case .sessions: return 132
-        case .settings: return 64
+        case .settings: return 96   // terminal picker + sound toggle
         }
     }
 
@@ -167,6 +167,8 @@ struct NotchView: View {
                      onResume: { store.resume($0) },
                      terminal: store.currentTerminal,
                      onPickTerminal: { store.setTerminal($0) },
+                     soundAlerts: store.soundAlerts,
+                     onToggleSound: { store.setSoundAlerts($0) },
                      autoPeek: store.autoPeek,
                      usage: store.usage,
                      menu: store.menu,
@@ -217,6 +219,9 @@ struct NotchContent: View {
     /// from the settings drawer.
     var terminal: String? = nil
     var onPickTerminal: (String?) -> Void = { _ in }
+    /// Whether an attention event plays a system sound, and its toggle — the second settings control.
+    var soundAlerts: Bool = false
+    var onToggleSound: (Bool) -> Void = { _ in }
     /// The notch has auto-opened to announce a new attention event, no hover needed.
     var autoPeek: Bool = false
     /// The active session's context-window usage — drives the context meter in the caption.
@@ -378,7 +383,8 @@ struct NotchContent: View {
                         .frame(height: metrics.pickerHeight(for: .sessions), alignment: .top)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .settings:
-                    SettingsPanel(terminal: terminal, onPickTerminal: onPickTerminal)
+                    SettingsPanel(terminal: terminal, onPickTerminal: onPickTerminal,
+                                  soundAlerts: soundAlerts, onToggleSound: onToggleSound)
                         .frame(height: metrics.pickerHeight(for: .settings), alignment: .top)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .none:
