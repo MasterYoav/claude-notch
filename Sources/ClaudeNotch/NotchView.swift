@@ -156,6 +156,7 @@ struct NotchView: View {
                      drawer: store.drawer,
                      modeEnabled: store.canCycleMode,
                      sessions: store.recentSessions,
+                     connectedCost: store.connectedCost,
                      liveSessions: store.liveSessions,
                      onFocusSession: { store.focus($0) },
                      onAnswerLive: { session, approved in
@@ -208,6 +209,8 @@ struct NotchContent: View {
     var drawer: SessionStore.Drawer = .none
     var modeEnabled: Bool = true
     var sessions: [SessionEntry] = []
+    /// The connected session's rough cumulative cost — a header line in the sessions drawer.
+    var connectedCost: SessionCost? = nil
     /// Every running session, attention-sorted — the top half of the sessions drawer.
     var liveSessions: [Session] = []
     var onFocusSession: (Session) -> Void = { _ in }
@@ -381,6 +384,7 @@ struct NotchContent: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 case .sessions:
                     SessionPickerPanel(live: liveSessions, sessions: sessions, currentID: sessionID,
+                                       connectedCost: connectedCost,
                                        onResume: onResume, onFocus: onFocusSession,
                                        onAnswerLive: onAnswerLive)
                         .frame(height: metrics.pickerHeight(for: .sessions), alignment: .top)

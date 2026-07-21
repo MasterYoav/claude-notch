@@ -57,6 +57,9 @@ final class SessionStore {
     /// Snapshotted when the sessions drawer opens: scanning transcripts touches the disk, so it must
     /// not happen on every render.
     private(set) var recentSessions: [SessionEntry] = []
+    /// The connected session's rough cumulative cost, computed when the sessions drawer opens — a
+    /// whole-transcript read, too heavy for the live path, so it's shown only where you'd look for it.
+    private(set) var connectedCost: SessionCost?
 
     var status: Status {
         if let notice { return Status(verb: "", detail: notice) }
@@ -463,7 +466,19 @@ final class SessionStore {
 
     func toggleDrawer(_ which: Drawer) {
         if drawer == which { drawer = .none; return }
-        if which == .sessions { recentSessions = SessionHistory.recent() }
+        if which == .sessions {
+            recentSessions = SessionHistory.recent()
+            connectedCost = nil
+            // Cost is a whole-transcript read — do it off the main actor so opening the drawer stays
+            // instant, and drop the result if the session moved on before it lands.
+            if let id = active?.id {
+                Task { @MainActor [weak self] in
+                    let cost = await Task.detached { SessionHistory.cost(forSession: id) }.value
+                    guard let self, self.active?.id == id else { return }
+                    self.connectedCost = cost
+                }
+            }
+        }
         drawer = which
     }
 

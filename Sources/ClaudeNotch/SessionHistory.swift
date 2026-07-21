@@ -71,7 +71,77 @@ struct SessionUsage: Equatable {
     }
 }
 
+/// Approximate per-MTok pricing (USD), by model family. Prices change and vary by tier, so this is
+/// a ROUGH estimate, not a bill — enough to know a session cost cents vs dollars.
+///
+/// ponytail: hardcoded from Anthropic's list prices as of 2026-07. If prices move, this table is the
+/// one knob to turn; the estimate degrades gracefully (premium tier as the fallback) rather than lying low.
+struct Pricing: Equatable {
+    let input: Double, output: Double, cacheWrite: Double, cacheRead: Double   // $ per million tokens
+
+    func cost(input i: Int, output o: Int, cacheWrite cw: Int, cacheRead cr: Int) -> Double {
+        (Double(i) * input + Double(o) * output
+         + Double(cw) * cacheWrite + Double(cr) * cacheRead) / 1_000_000
+    }
+
+    static let premium = Pricing(input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5)  // Opus/Fable
+    static let mid     = Pricing(input: 3,  output: 15, cacheWrite: 3.75,  cacheRead: 0.30) // Sonnet
+    static let cheap   = Pricing(input: 0.80, output: 4, cacheWrite: 1.0,  cacheRead: 0.08) // Haiku
+
+    /// Classify a model id ("claude-opus-4-8", "claude-sonnet-5", …) into a tier. Unknown →
+    /// premium, so a new top model is never under-counted.
+    static func forModel(_ model: String) -> Pricing {
+        let m = model.lowercased()
+        if m.contains("haiku") { return cheap }
+        if m.contains("sonnet") { return mid }
+        return premium            // opus, fable, or anything unrecognised
+    }
+}
+
+/// A rough cumulative cost for a whole session, summed across its transcript turns.
+struct SessionCost: Equatable {
+    var outputTokens: Int
+    var dollars: Double
+
+    /// Sum every turn's usage priced by THAT turn's model — a session can switch models mid-run, so
+    /// one flat rate would misprice it. Pure over the lines, so the self-test asserts the arithmetic.
+    static func parse(transcriptLines lines: [Substring]) -> SessionCost? {
+        var output = 0, seen = false
+        var dollars = 0.0
+        for line in lines {
+            // Cheap substring gate first — most lines are tool results with no usage, and skipping
+            // the JSON parse on them is what keeps a whole-transcript scan affordable.
+            guard line.contains("\"usage\""),
+                  let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let message = object["message"] as? [String: Any],
+                  let usage = message["usage"] as? [String: Any]
+            else { continue }
+            func n(_ key: String) -> Int { usage[key] as? Int ?? 0 }
+            guard n("output_tokens") > 0 || n("input_tokens") > 0 else { continue }
+            seen = true
+            output += n("output_tokens")
+            dollars += Pricing.forModel(message["model"] as? String ?? "")
+                .cost(input: n("input_tokens"), output: n("output_tokens"),
+                      cacheWrite: n("cache_creation_input_tokens"), cacheRead: n("cache_read_input_tokens"))
+        }
+        return seen ? SessionCost(outputTokens: output, dollars: dollars) : nil
+    }
+}
+
 enum SessionHistory {
+
+    /// Rough cumulative cost of a session, summed across its WHOLE transcript. Unlike the live usage
+    /// read this needs every turn, so it's called sparingly (on the sessions drawer opening) rather
+    /// than per event. Bounded: a transcript past `maxBytes` is skipped rather than risk the memory.
+    static func cost(forSession id: String, maxBytes: Int = 128 * 1024 * 1024) -> SessionCost? {
+        guard let file = transcript(for: id),
+              let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size <= maxBytes,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return SessionCost.parse(
+            transcriptLines: String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline))
+    }
 
     /// Current context usage for a live session, or nil if its transcript can't be found/read. Reads
     /// only the TAIL — the latest usage sits near the end, and these files reach tens of megabytes.
