@@ -1,0 +1,40 @@
+name: CI
+
+# The self-test is the project's whole safety net (see SelfTest.swift) — run it on every push and
+# PR so a change that breaks the escaping, the settings surgery, the session picker, the usage
+# parser, or the TUI-menu recogniser can't merge green.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  # A new push to a branch cancels the previous run for it — no point finishing a build that's
+  # already superseded.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    # macOS only: the target links AppKit/SwiftUI (Package.swift is .macOS(.v14)), so it can't
+    # build on a Linux runner.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Build
+        run: swift build
+
+      # The self-test exits non-zero on any failed assertion, so its exit code is the gate.
+      - name: Self-test
+        run: swift run ClaudeNotch --self-test
