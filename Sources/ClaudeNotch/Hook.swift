@@ -52,6 +52,7 @@ enum Hook {
         case "UserPromptSubmit":
             session.state = "working"
             session.status = .thinking
+            session.subagents = Session.nextSubagents(session.subagentCount, event: event, tool: nil)
 
         case "PreCompact":
             // Compaction runs between turns with no tool call to caption it, so without this the notch
@@ -70,6 +71,10 @@ enum Hook {
             session.state = "working"
             session.status = describe(tool: tool, input: input)
             session.ask = nil
+            // Delegating to a subagent — count it so the notch can show one is running. The subagent's
+            // own tool calls fire their own PreToolUse events, which caption the notch as usual; this
+            // just marks that the work is happening one level down. SubagentStop clears it.
+            session.subagents = Session.nextSubagents(session.subagentCount, event: event, tool: tool)
 
             // Opt-in: hold this call and let the user answer it from the notch.
             //
@@ -133,6 +138,12 @@ enum Hook {
                 }
             }
 
+        case "SubagentStop":
+            // A delegated subagent finished — the parent resumes, so stay working and drop one from
+            // the count (floored at 0 in nextSubagents so a missed start can't push it negative).
+            session.subagents = Session.nextSubagents(session.subagentCount, event: event, tool: nil)
+            session.state = "working"
+
         case "Stop":
             // A message typed into the notch for a terminal-less session waits here: this is the one
             // moment Claude Code will take new input from a hook. `stop_hook_active` means we already
@@ -155,6 +166,7 @@ enum Hook {
             session.state = "done"
             session.status = Status(verb: "Done", detail: "")
             session.ask = nil
+            session.subagents = Session.nextSubagents(session.subagentCount, event: "Stop", tool: nil)
 
         default:
             exit(0)   // an event we don't model — leave the file untouched

@@ -64,6 +64,10 @@ final class SessionStore {
         return active?.status ?? Status()
     }
 
+    /// How many delegated subagents the active session is running — drives the caption's subagent
+    /// badge. Zero while there's nothing delegated.
+    var subagentCount: Int { active?.subagentCount ?? 0 }
+
     /// A numbered choice dialog scraped off the terminal screen (a `/model` confirmation and its
     /// kin fire NO hook — see TUIMenu). While one is up it owns the notch: phase reads blocked and
     /// the options render as buttons.

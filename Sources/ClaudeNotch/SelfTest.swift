@@ -140,6 +140,24 @@ enum SelfTest {
               nm.size(for: .blocked, showingButtons: true, messageHeight: 100).height
               == nm.size(for: .blocked, showingButtons: true).height + 100 - nm.captionHeight)
 
+        print("subagent count")
+        // Delegating raises the count; each SubagentStop lowers it; a turn boundary zeroes it so a
+        // missed stop can't leave the badge stuck on.
+        var agents = Session.nextSubagents(0, event: "PreToolUse", tool: "Task")
+        check("a Task delegation counts", agents == 1)
+        agents = Session.nextSubagents(agents, event: "PreToolUse", tool: "Task")
+        check("parallel delegations stack", agents == 2)
+        check("a plain tool doesn't count",
+              Session.nextSubagents(agents, event: "PreToolUse", tool: "Read") == 2)
+        agents = Session.nextSubagents(agents, event: "SubagentStop", tool: nil)
+        check("SubagentStop drops one", agents == 1)
+        check("a stop never goes negative",
+              Session.nextSubagents(0, event: "SubagentStop", tool: nil) == 0)
+        check("a new prompt zeroes a stuck count",
+              Session.nextSubagents(3, event: "UserPromptSubmit", tool: nil) == 0)
+        check("finishing the turn zeroes it",
+              Session.nextSubagents(3, event: "Stop", tool: nil) == 0)
+
         print("live session order")
         // The drawer sorts by who needs a human first — a held approval must never sit below an
         // idle session, or the one row that's blocking goes unseen.
