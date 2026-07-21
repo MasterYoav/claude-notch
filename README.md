@@ -5,11 +5,18 @@
 
 **Watch and steer your Claude Code sessions from the notch.**
 
+[![CI](https://github.com/MasterYoav/claude-notch/actions/workflows/ci.yml/badge.svg)](https://github.com/MasterYoav/claude-notch/actions/workflows/ci.yml)
+
 </div>
 
 The notch glows while Claude works, turns red when it needs you, green when it's done, then retracts
 into the bezel. Press it to see what Claude is doing, stop it, send a follow-up, switch model or
 permission mode, or jump to another session.
+
+Anything Claude asks you mid-run — a permission decision, a *"switch model?"* confirmation, any
+choice — surfaces **on the notch as buttons**, so you never open a terminal just to answer it. While
+it works, the notch also shows how full the context window is, what it's costing, and whether it has
+delegated to a subagent.
 
 <img src="docs/compact.png" width="100%" alt="The notch glowing while Claude works">
 
@@ -47,7 +54,7 @@ start, so existing sessions won't report anything until they restart.
 <summary><b>What it changes on your machine</b></summary>
 
 - `/Applications/ClaudeNotch.app` — the app.
-- `~/.claude/settings.json` — adds six hooks. A timestamped backup is written first
+- `~/.claude/settings.json` — adds nine hooks. A timestamped backup is written first
   (`settings.json.notch-backup-<time>`), any hooks you already have are left alone, and
   `--uninstall-hooks` removes only ours.
 - `~/.claude/claude-notch/` — its own config and one small file per live session.
@@ -112,9 +119,26 @@ then it retracts. The light drifts around the rim rather than sitting still.
 **The status line** shows the current tool call — *Reading `foo.swift`*, *Running `npm test`*,
 *Searching …* — with a **stop** button that sends `SIGINT`, exactly what ⌃C does.
 
-**Approve or deny tool calls** without leaving what you're doing (opt-in — see below):
+**Answer any in-session choice from the notch.** When Claude genuinely needs a permission decision
+(the `PermissionRequest` hook), the notch reddens and shows **Approve / Deny** — no opt-in, no
+guessing. And a slash-command confirmation like *"Switch model to Sonnet?"* fires **no hook at all**;
+the notch catches it by reading the terminal screen and offers the numbered options as buttons. The
+point is that every choice reaches the notch, so opening the session just to confirm something never
+makes sense.
 
 <img src="docs/approve.png" width="100%" alt="A held Bash call with Deny and Approve buttons">
+
+**It opens itself** when something needs you. A permission ask or a finish pops the notch out on its
+own — no hover — long enough to read and click, then it retracts. Turn on a **sound** for those
+moments in settings (off by default).
+
+**Context, cost and subagents, at a glance.** While Claude works the status line carries a slim meter
+of how full the context window is (it climbs toward the auto-compaction the notch also announces),
+a badge when work has been **delegated to a subagent**, and — in the sessions drawer — a rough
+running **cost** for the session.
+
+**Approve or deny tool calls** *before* Claude Code would even prompt — an opt-in gate for tools you
+name (see below).
 
 **Model, reasoning and permission mode** for the live session, in one drawer:
 
@@ -126,7 +150,9 @@ then it retracts. The light drifts around the rim rather than sitting still.
 
 **Several sessions at once?** The notch sticks to one until it goes quiet rather than flipping
 between them on every tool call, and names the project on the right so you always know what stop and
-send are aimed at. A session waiting on an approval jumps the queue.
+send are aimed at. A session waiting on an approval jumps the queue. The sessions drawer lists **every
+live session** too, sorted by who needs you first — click one to bring its terminal forward, or
+approve/deny a sibling's held prompt inline without switching to it.
 
 ---
 
@@ -289,17 +315,28 @@ concurrent sessions can't race each other. The app watches that directory.
 |---|---|
 | `SessionStart` | records the session's pid + tty |
 | `UserPromptSubmit` | orange — *Thinking* |
-| `PreToolUse` | orange — the current tool call; also where approvals are held |
-| `Notification` | red for `permission_prompt` / `agent_needs_input`; `idle_prompt` goes quiet |
+| `PreToolUse` | orange — the current tool call; also the opt-in approval gate; counts `Task` subagents |
+| `PermissionRequest` | red — holds a real permission decision for **Approve / Deny** |
+| `Notification` | red for any choice (`permission_prompt`, `agent_needs_input`, …); `idle_prompt` goes quiet |
+| `PreCompact` | orange — *Compacting* |
+| `SubagentStop` | drops the subagent count |
 | `Stop` | green ✓, then retracts; also delivers a queued message |
 | `SessionEnd` | clears the session |
+
+A slash-command confirmation (`/model` and friends) fires **none** of these — Claude Code draws it
+straight in the terminal — so the notch surfaces those by reading the screen (iTerm2 / tmux only),
+polling fast only just after it sends a command.
 
 ## Development
 
 ```sh
 swift build
-./.build/debug/ClaudeNotch --self-test    # escaping, settings surgery, routes, session picking…
+./.build/debug/ClaudeNotch --self-test    # escaping, settings surgery, routes, session picking,
+                                          # TUI-menu parsing, usage + cost, subagent counting…
 ```
+
+The self-test is the whole safety net — pure logic behind an assertion — and
+[CI](.github/workflows/ci.yml) runs it on every push and PR (macOS runner; the app links AppKit).
 
 Point it at a throwaway config to avoid touching your own — both the app and the hook honour
 `CLAUDE_CONFIG_DIR`:
