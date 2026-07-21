@@ -38,7 +38,73 @@ struct SessionEntry: Identifiable, Equatable {
     }
 }
 
+/// How full a session's context window is, read from its transcript. The number that actually
+/// matters on the notch: it's what climbs toward the auto-compaction the notch already announces.
+struct SessionUsage: Equatable {
+    var context: Int            // input + cache-read + cache-creation of the latest turn
+    var output: Int             // output tokens of the latest turn
+
+    /// All current Claude models expose a 200k context window; the meter reads against that. A
+    /// larger window just means the meter fills slower — never over 100%.
+    static let window = 200_000
+    var fraction: Double { min(Double(context) / Double(Self.window), 1) }
+    var percent: Int { min(Int((fraction * 100).rounded()), 100) }
+
+    /// The LATEST usage entry in a transcript is the current context footprint — every turn resends
+    /// the whole context, so the newest assistant message's input side is how full the window is.
+    /// Pure over the lines so the self-test can feed a fixture instead of a file.
+    static func parse(transcriptLines lines: [Substring]) -> SessionUsage? {
+        for line in lines.reversed() {
+            guard line.contains("\"usage\""),
+                  let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let message = object["message"] as? [String: Any],
+                  let usage = message["usage"] as? [String: Any]
+            else { continue }
+            func n(_ key: String) -> Int { usage[key] as? Int ?? 0 }
+            let context = n("input_tokens") + n("cache_read_input_tokens")
+                        + n("cache_creation_input_tokens")
+            guard context > 0 else { continue }          // a usage with no input side isn't a turn
+            return SessionUsage(context: context, output: n("output_tokens"))
+        }
+        return nil
+    }
+}
+
 enum SessionHistory {
+
+    /// Current context usage for a live session, or nil if its transcript can't be found/read. Reads
+    /// only the TAIL — the latest usage sits near the end, and these files reach tens of megabytes.
+    static func usage(forSession id: String) -> SessionUsage? {
+        guard let file = transcript(for: id),
+              let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        // ponytail: last 512KB. A session whose final transcript line is itself bigger than this
+        // (a giant tool result) shows no meter until the next assistant turn — acceptable, and the
+        // knob to turn if it ever bites.
+        let tail: UInt64 = 512 * 1024
+        try? handle.seek(toOffset: size > tail ? size - tail : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        return SessionUsage.parse(
+            transcriptLines: String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline))
+    }
+
+    /// Locate a session's transcript by id. The project folder is a lossy encoding of the cwd (see
+    /// the file header), so we don't reconstruct it — we look for `<id>.jsonl` under each project.
+    private static func transcript(for id: String) -> URL? {
+        let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        guard !safe.isEmpty else { return nil }
+        let root = NotchPaths.claudeHome.appendingPathComponent("projects")
+        let fm = FileManager.default
+        guard let projects = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        else { return nil }
+        for project in projects {
+            let candidate = project.appendingPathComponent(safe + ".jsonl")
+            if fm.fileExists(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
 
     /// Most recently touched first. `limit` keeps both the listing and the drawer short.
     static func recent(limit: Int = 6) -> [SessionEntry] {

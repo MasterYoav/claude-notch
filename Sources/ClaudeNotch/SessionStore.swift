@@ -28,6 +28,11 @@ final class SessionStore {
     /// Every live session, attention-sorted (see `order`) — the sessions drawer's top half. The
     /// notch still SPEAKS for one session (`active`); this is the overview of all of them.
     private(set) var liveSessions: [Session] = []
+    /// The active session's context-window usage, read from its transcript. Drives the context
+    /// meter — nil while there's no session or no readable usage yet.
+    private(set) var usage: SessionUsage?
+    private var usageID: String?
+    private var lastUsageAt = Date.distantPast
     /// A transient one-liner that overrides the caption (e.g. "no terminal to send to").
     private(set) var notice: String?
     /// The cursor is over the idle notch — the shell swells (see NotchView).
@@ -165,6 +170,7 @@ final class SessionStore {
         flourished.formIntersection(liveReceipts)
 
         active = next
+        refreshUsage()
         // Don't yank the field out from under the user — UNLESS a session is holding a live prompt
         // that needs them. A permission/elicitation choice is exactly the thing the input field must
         // yield to (and it's how a model change made FROM the notch surfaces its confirmation).
@@ -180,6 +186,24 @@ final class SessionStore {
             else { flourished.insert(Self.receipt(next)) }
         }
         apply(resolved)
+    }
+
+    /// Re-read the active session's context usage off the transcript. THROTTLED: reload fires on
+    /// every hook event (a tool call apiece), and each read tails 512KB of disk — recomputing more
+    /// than every couple of seconds is pure waste since the number barely moves that fast. Runs off
+    /// the main actor so the notch keeps animating. Clears immediately when the session changes so a
+    /// stale meter never rides a new session.
+    private func refreshUsage() {
+        guard let active else { usage = nil; usageID = nil; return }
+        if active.id != usageID { usage = nil; usageID = active.id }        // new session — drop stale
+        guard Date().timeIntervalSince(lastUsageAt) > 2 else { return }
+        lastUsageAt = Date()
+        let id = active.id
+        Task { @MainActor [weak self] in
+            let found = await Task.detached { SessionHistory.usage(forSession: id) }.value
+            guard let self, self.active?.id == id else { return }           // session moved on
+            self.usage = found
+        }
     }
 
     /// Identifies one particular finish: the session AND the moment it finished.
