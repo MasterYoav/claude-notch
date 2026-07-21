@@ -21,6 +21,7 @@ enum Hook {
         let payload = readStdinJSON()
         let sessionID = (payload["session_id"] as? String) ?? "unknown"
         NotchPaths.ensureStateDir()
+        logEvent(event, payload)
 
         if event == "SessionEnd" {
             for url in [NotchPaths.file(for: sessionID),
@@ -52,6 +53,17 @@ enum Hook {
             session.state = "working"
             session.status = .thinking
 
+        case "PreCompact":
+            // Compaction runs between turns with no tool call to caption it, so without this the notch
+            // just sits idle through a visibly-busy REPL. Claude Code emits no progress for it — the
+            // terminal's live percentage is a TUI render, not hook data — so we can only say it's
+            // happening, not how far along. `trigger` is "auto" (context filled) or "manual" (/compact).
+            session.state = "working"
+            let trigger = payload["trigger"] as? String
+            session.status = Status(verb: "Compacting",
+                                    detail: trigger == "manual" ? "" : "context is full")
+            session.ask = nil
+
         case "PreToolUse":
             let tool = payload["tool_name"] as? String ?? ""
             let input = payload["tool_input"] as? [String: Any] ?? [:]
@@ -77,21 +89,48 @@ enum Hook {
                 gate(session, tool: tool)   // never returns
             }
 
+        case "PermissionRequest":
+            // The RIGHT hook for the approve/deny feature: Claude Code fires this ONLY when it
+            // genuinely needs a permission decision — so unlike the PreToolUse gate there's no
+            // guessing whether it would have prompted, no opt-in, and no breaker. It blocks on us for
+            // a real allow/deny, which is exactly the hold the notch already knows how to answer.
+            let tool = payload["tool_name"] as? String ?? ""
+            let input = payload["tool_input"] as? [String: Any] ?? [:]
+            session.state = "blocked"
+            session.status = describe(tool: tool, input: input)
+            holdForPermission(session, tool: tool)   // never returns
+
         case "Notification":
             // `notification_type` distinguishes "Claude is stuck on you" from "Claude is just sitting
-            // idle". Reddening the notch for an idle prompt would cry wolf, so only the ones that
-            // genuinely need a human turn it red.
+            // idle". An idle prompt is the ONLY kind that doesn't want a human — everything else
+            // (permission, elicitation, agent-needs-input, and any type we don't recognise) is a
+            // choice the user has to make, so the notch reddens and offers it. Catching the unknown
+            // types too is deliberate: the goal is that EVERY in-session choice reaches the notch, so
+            // a new notification kind should surface by default rather than be silently dropped.
             let type = payload["notification_type"] as? String ?? "permission_prompt"
             let message = (payload["message"] as? String) ?? "needs your attention"
-            switch type {
-            case "permission_prompt", "agent_needs_input", "elicitation_dialog":
-                session.state = "blocked"
-                session.status = Status(verb: "Waiting", detail: message)
-            case "idle_prompt":
+            if type == "permission_prompt" {
+                // Claude Code fires BOTH a PermissionRequest (blocking, with the tool + a real
+                // allow/deny) AND this Notification for one permission. PermissionRequest already
+                // holds it with a reply-file answer; creating a second, keystroke-answered ask here
+                // would fight it. So let PermissionRequest own permission prompts entirely.
+                exit(0)
+            } else if type == "idle_prompt" {
                 session.state = "idle"
                 session.status = Status()
-            default:
-                exit(0)                     // nothing the notch should react to
+            } else {
+                session.state = "blocked"
+                session.status = Status(verb: "Waiting", detail: message)
+                // Offer the choice on the notch itself. Unlike a gated tool call there's no blocking
+                // hook to emit a decision — the prompt is live in the TUI — so the app answers it with
+                // a keystroke, which needs a tty. A no-tty (desktop app) session still reddens with
+                // the message, just without buttons that couldn't do anything.
+                if !session.tty.isEmpty {
+                    session.ask = Ask(id: UUID().uuidString, tool: "", detail: message,
+                                      expires: Date().timeIntervalSince1970 + 3600, kind: "prompt")
+                } else {
+                    session.ask = nil
+                }
             }
 
         case "Stop":
@@ -199,6 +238,64 @@ enum Hook {
             "hookEventName": "PreToolUse",
             "permissionDecision": decision,
             "permissionDecisionReason": reason,
+        ]])
+    }
+
+    // MARK: The permission hold (PermissionRequest)
+
+    /// How long to hold a PermissionRequest on the notch before handing back to Claude Code's own
+    /// prompt. Long, unlike the PreToolUse gate's 20s: this fires only when Claude REALLY needs a
+    /// human, and if the notch weren't here Claude would sit on its own prompt just as long — so
+    /// waiting costs nothing that wasn't already going to be waited.
+    static let permissionTimeout: Double = 120
+
+    /// Hold a genuine permission request on the notch and answer it with the same Reply file the
+    /// PreToolUse gate uses. Emits the PermissionRequest-shaped decision, or exits 0 on timeout so
+    /// Claude Code falls back to its own prompt exactly as if the notch weren't installed.
+    private static func holdForPermission(_ session: Session, tool: String) -> Never {
+        // No overlay running means no UI to hold behind — hand straight back to Claude Code.
+        guard NotchPaths.appIsRunning() else { exit(0) }
+        var session = session
+        let ask = Ask(id: UUID().uuidString, tool: tool, detail: session.status.detail,
+                      expires: Date().timeIntervalSince1970 + permissionTimeout)
+        session.state = "blocked"
+        session.ask = ask
+        session.updated = Date().timeIntervalSince1970
+        save(session)
+
+        let deadline = Date().addingTimeInterval(permissionTimeout)
+        let replyURL = NotchPaths.reply(for: session.id)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: replyURL),
+               let reply = try? JSONDecoder().decode(Reply.self, from: data) {
+                try? FileManager.default.removeItem(at: replyURL)
+                // A leftover reply to an earlier ask must never answer this one.
+                if reply.id == ask.id {
+                    session.state = "working"
+                    session.ask = nil
+                    session.updated = Date().timeIntervalSince1970
+                    save(session)
+                    emitPermission(behavior: reply.approved ? "allow" : "deny",
+                                   message: reply.approved ? nil : "Denied from Claude Notch.")
+                }
+            }
+            usleep(120_000)   // 120ms — a click feels instant, and the poll costs nothing
+        }
+
+        // Nobody answered in time: drop the hold and let Claude Code show its own prompt. The session
+        // is still waiting on the user, just in the terminal now, so it stays blocked without buttons.
+        session.ask = nil
+        session.updated = Date().timeIntervalSince1970
+        save(session)
+        exit(0)
+    }
+
+    private static func emitPermission(behavior: String, message: String?) -> Never {
+        var decision: [String: Any] = ["behavior": behavior]
+        if let message { decision["message"] = message }
+        emit(["hookSpecificOutput": [
+            "hookEventName": "PermissionRequest",
+            "decision": decision,
         ]])
     }
 
@@ -312,6 +409,24 @@ enum Hook {
         // Atomic: the app's directory watcher can fire mid-write, and a half-written file would
         // decode to nil and blank the notch for a frame.
         try? data.write(to: NotchPaths.file(for: session.id), options: .atomic)
+    }
+
+    /// Append one line per hook to `events.log` when `logEvents` is on — a diagnostic for finding out
+    /// what Claude Code actually emits (does a model-switch confirmation fire a hook, and if so which
+    /// one?). Best-effort and silent: a logging failure must never disturb the session.
+    private static func logEvent(_ event: String, _ payload: [String: Any]) {
+        guard NotchConfig.load().logEvents == true else { return }
+        let type = payload["notification_type"].map { " type=\($0)" } ?? ""
+        let msg = (payload["message"] as? String).map { " msg=\($0)" } ?? ""
+        let line = "\(Int(Date().timeIntervalSince1970)) \(event)\(type)\(msg)\n"
+        let url = NotchPaths.stateDir.appendingPathComponent("events.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
     }
 
     private static func readStdinJSON() -> [String: Any] {

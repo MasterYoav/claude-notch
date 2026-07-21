@@ -40,6 +40,12 @@ struct Ask: Codable, Equatable {
     var tool: String
     var detail: String
     var expires: TimeInterval       // when the hook gives up and defers to Claude Code's own prompt
+    /// nil / "gate" = a tool call held by the blocking PreToolUse hook, answered by a `Reply` file it
+    /// polls. "prompt" = a TUI-native choice (permission / elicitation) surfaced from a Notification
+    /// hook — there's no blocking process to decide it, so the notch answers by sending a keystroke.
+    /// Optional for the same reason `Session.mode` is (see there): older files must still decode.
+    var kind: String? = nil
+    var isPrompt: Bool { kind == "prompt" }
 }
 
 /// The user's answer to an `Ask`.
@@ -187,6 +193,11 @@ struct NotchConfig: Codable, Equatable {
     /// whichever terminal ran the installer; `--set-terminal` overrides it. Optional so a config
     /// written by an older build still decodes (see Session.mode for why that matters).
     var terminalApp: String?
+
+    /// Append every hook invocation to `claude-notch/events.log` — a diagnostic for discovering which
+    /// events Claude Code actually emits (e.g. whether a model-switch confirmation fires a hook at
+    /// all). Off by default; Optional so older config files still decode (see `Session.mode`).
+    var logEvents: Bool?
 
     /// After this many unanswered holds the gate switches itself off — see `Hook.gate`.
     static let holdsBeforeGivingUp = 3

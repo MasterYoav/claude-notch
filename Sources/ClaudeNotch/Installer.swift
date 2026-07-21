@@ -20,6 +20,7 @@ enum Installer {
 
     private static let events = [
         "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "Notification", "Stop",
+        "PreCompact", "PermissionRequest",
     ]
 
     static var executablePath: String {
@@ -85,7 +86,13 @@ enum Installer {
     /// the approval gate holds the call while the user decides. Its timeout has to outlast
     /// `approvalTimeout` or Claude Code would kill the hook mid-wait and the buttons would do nothing.
     private static func timeout(for event: String) -> Int {
-        event == "PreToolUse" ? Int(NotchConfig.load().approvalTimeout) + 15 : 5
+        switch event {
+        // The opt-in gate holds a call while the user decides — outlast its own timeout.
+        case "PreToolUse":        return Int(NotchConfig.load().approvalTimeout) + 15
+        // The real permission ask: Claude Code genuinely needs a human, so we can hold much longer.
+        case "PermissionRequest": return Int(Hook.permissionTimeout) + 15
+        default:                  return 5
+        }
     }
 
     // MARK: Settings surgery

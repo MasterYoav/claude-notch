@@ -205,7 +205,11 @@ final class NotchWindowController {
         // The drawer is the tallest the notch ever gets — the canvas never resizes per state, so it
         // has to be sized for the maximum or the open picker would clip at the window edge.
         let maxH = max(phases.map { metrics.size(for: $0).height }.max() ?? 100,
-                       metrics.size(for: .typing, showingPicker: true).height)
+                       metrics.size(for: .typing,
+                                    pickerHeight: metrics.pickerHeight(for: .sessions)).height,
+                       // A blocked notch at its tallest: the full wrapped message plus the buttons.
+                       metrics.size(for: .blocked, showingButtons: true,
+                                    messageHeight: metrics.maxMessageHeight).height)
         return CGSize(width: maxW + Self.canvasHSlack, height: maxH + Self.canvasVSlack)
     }
 
@@ -309,11 +313,20 @@ final class NotchWindowController {
     private func cursorOverSilhouette() -> Bool {
         guard let screen = Self.activeScreen() else { return false }
         let compact = store.phase != .hidden && store.phase != .typing && !store.expanded
-        let swell = (hovering && store.phase == .hidden) || (store.hovering && compact)
-        let s = swell ? metrics.hoverSize
-                      : metrics.size(for: store.phase, expanded: store.expanded,
-                                     showingButtons: store.showsApprovalButtons,
-                                     showingPicker: store.drawer != .none)
+        // Idle-hover just swells.
+        let idleSwell = hovering && store.phase == .hidden
+        // Caption is always visible when Claude is active (mirrors NotchContent): the silhouette
+        // must match, or the status row and hover-revealed buttons would sit in a click-dead strip.
+        let open = store.expanded || compact
+        let picker = store.phase == .typing ? metrics.pickerHeight(for: store.drawer) : 0
+        // The full wrapped message grows the notch — the silhouette must grow with it (mirrors
+        // NotchContent) or the lower lines and the buttons under them would be click-dead.
+        let messageH = store.phase == .blocked && open
+            ? metrics.messageHeight(store.blockedMessage) : nil
+        let s = idleSwell ? metrics.hoverSize
+                          : metrics.size(for: store.phase, expanded: open,
+                                         showingButtons: store.showsApprovalButtons,
+                                         messageHeight: messageH, pickerHeight: picker)
         let p = NSEvent.mouseLocation                        // origin bottom-left
         let localX = p.x - (screen.frame.midX - s.width / 2)
         let depthFromTop = screen.frame.maxY - p.y           // 0 at the bezel, increasing downward
@@ -322,7 +335,7 @@ final class NotchWindowController {
         let slack: CGFloat = store.hovering ? 4 : 0
         guard localX >= -slack, localX <= s.width + slack,
               depthFromTop >= 0, depthFromTop <= s.height + slack else { return false }
-        let radii = swell ? metrics.hoverRadii : metrics.radii(for: store.phase, expanded: store.expanded)
+        let radii = idleSwell ? metrics.hoverRadii : metrics.radii(for: store.phase, expanded: open)
         // ⚠️ Clamp 2pt INTO the shape at BOTH ends: `contains` excludes boundary points, so at depth 0
         // (cursor slammed against the bezel) the top edge went click-dead, and at the bottom edge the
         // same exclusion would drop the cursor mid-gesture. The screen edge IS part of the notch —

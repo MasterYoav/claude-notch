@@ -56,6 +56,7 @@ struct ClaudeMark: View {
     var size: CGFloat = 17
     var phase: NotchPhase = .hidden
     var onTap: () -> Void = {}
+    var onDoubleTap: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var anchorAngle: Double = 0
@@ -110,7 +111,10 @@ struct ClaudeMark: View {
             anchorTime = t
         }
         .contentShape(Rectangle())
+        // Double-tap must be registered BEFORE the single so SwiftUI waits it out; the single fires
+        // only once the double window lapses.
+        .onTapGesture(count: 2, perform: onDoubleTap)
         .onTapGesture(perform: onTap)
-        .help("Go to this Claude session")
+        .help("Settings — double-click to open this session")
     }
 }
