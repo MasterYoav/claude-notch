@@ -172,6 +172,8 @@ struct ModelPickerPanel: View {
 struct SettingsPanel: View {
     let terminal: String?               // nil = whatever macOS defaults to
     let onPickTerminal: (String?) -> Void
+    var soundAlerts: Bool = false
+    var onToggleSound: (Bool) -> Void = { _ in }
 
     /// Resolved once on appear — `urlForApplication` hits Launch Services, too much to redo on every
     /// re-render (a pick tap re-renders this whole panel).
@@ -190,6 +192,16 @@ struct SettingsPanel: View {
                     }
                 }
             }
+
+            Toggle(isOn: Binding(get: { soundAlerts }, set: onToggleSound)) {
+                Text("Sound alerts")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Glow.claude)
+            .help("Play a sound when a session needs you or finishes")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
@@ -309,6 +321,7 @@ struct SessionPickerPanel: View {
     var live: [Session] = []
     let sessions: [SessionEntry]
     let currentID: String?
+    var connectedCost: SessionCost? = nil
     let onResume: (SessionEntry) -> Void
     var onFocus: (Session) -> Void = { _ in }
     var onAnswerLive: (Session, Bool) -> Void = { _, _ in }
@@ -317,6 +330,19 @@ struct SessionPickerPanel: View {
         // Scrolls: live rows stack on top of history and the drawer's height is fixed.
         ScrollView(.vertical, showsIndicators: false) {
         VStack(alignment: .leading, spacing: 2) {
+            if let cost = connectedCost {
+                HStack(spacing: 6) {
+                    Text("This session")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                    Spacer(minLength: 6)
+                    Text("~\(cost.dollars, format: .currency(code: "USD")) · \(cost.outputTokens / 1000)k out")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                .padding(.horizontal, 7).padding(.bottom, 2)
+                .help("Rough cumulative cost of this session — approximate, from list prices")
+            }
             ForEach(live) { session in liveRow(session) }
             if live.isEmpty, sessions.isEmpty {
                 Text("no recent sessions")

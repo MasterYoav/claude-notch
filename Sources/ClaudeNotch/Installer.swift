@@ -20,7 +20,7 @@ enum Installer {
 
     private static let events = [
         "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "Notification", "Stop",
-        "PreCompact", "PermissionRequest",
+        "PreCompact", "PermissionRequest", "SubagentStop",
     ]
 
     static var executablePath: String {

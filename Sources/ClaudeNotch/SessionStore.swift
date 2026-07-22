@@ -28,6 +28,11 @@ final class SessionStore {
     /// Every live session, attention-sorted (see `order`) — the sessions drawer's top half. The
     /// notch still SPEAKS for one session (`active`); this is the overview of all of them.
     private(set) var liveSessions: [Session] = []
+    /// The active session's context-window usage, read from its transcript. Drives the context
+    /// meter — nil while there's no session or no readable usage yet.
+    private(set) var usage: SessionUsage?
+    private var usageID: String?
+    private var lastUsageAt = Date.distantPast
     /// A transient one-liner that overrides the caption (e.g. "no terminal to send to").
     private(set) var notice: String?
     /// The cursor is over the idle notch — the shell swells (see NotchView).
@@ -52,6 +57,9 @@ final class SessionStore {
     /// Snapshotted when the sessions drawer opens: scanning transcripts touches the disk, so it must
     /// not happen on every render.
     private(set) var recentSessions: [SessionEntry] = []
+    /// The connected session's rough cumulative cost, computed when the sessions drawer opens — a
+    /// whole-transcript read, too heavy for the live path, so it's shown only where you'd look for it.
+    private(set) var connectedCost: SessionCost?
 
     var status: Status {
         if let notice { return Status(verb: "", detail: notice) }
@@ -59,14 +67,19 @@ final class SessionStore {
         return active?.status ?? Status()
     }
 
+    /// How many delegated subagents the active session is running — drives the caption's subagent
+    /// badge. Zero while there's nothing delegated.
+    var subagentCount: Int { active?.subagentCount ?? 0 }
+
     /// A numbered choice dialog scraped off the terminal screen (a `/model` confirmation and its
     /// kin fire NO hook — see TUIMenu). While one is up it owns the notch: phase reads blocked and
     /// the options render as buttons.
     private(set) var menu: TUIMenu?
     private var menuPollTask: Task<Void, Never>?
-    /// The last moment anything happened (a phase change, a command from the notch). The menu poll
-    /// runs fast just after activity — that's when a dialog appears — then backs off.
-    private var lastActivity = Date()
+    /// When the notch last SENT a slash command — the one moment a confirmation dialog is genuinely
+    /// likely to appear. The screen capture is a ~140ms AppleScript on iTerm (measured), so it polls
+    /// fast only in the short window after a command (or while a dialog is up) and slowly otherwise.
+    private var lastCommandAt = Date.distantPast
 
     /// The tool call currently held at the gate — this is what puts Approve/Deny on the notch.
     /// Suppressed while a notice is up so a flash can't sit on top of the buttons, and once we've
@@ -165,6 +178,7 @@ final class SessionStore {
         flourished.formIntersection(liveReceipts)
 
         active = next
+        refreshUsage()
         // Don't yank the field out from under the user — UNLESS a session is holding a live prompt
         // that needs them. A permission/elicitation choice is exactly the thing the input field must
         // yield to (and it's how a model change made FROM the notch surfaces its confirmation).
@@ -180,6 +194,26 @@ final class SessionStore {
             else { flourished.insert(Self.receipt(next)) }
         }
         apply(resolved)
+    }
+
+    /// Re-read the active session's context usage off the transcript. THROTTLED: reload fires on
+    /// every hook event (a tool call apiece), and each read tails 512KB of disk — recomputing more
+    /// than every couple of seconds is pure waste since the number barely moves that fast. Runs off
+    /// the main actor so the notch keeps animating. Clears immediately when the session changes so a
+    /// stale meter never rides a new session.
+    private func refreshUsage() {
+        guard let active else { usage = nil; usageID = nil; return }
+        // A new session drops the stale meter AND forces an immediate re-read — otherwise the 2s
+        // throttle below could leave the switched-to session's meter blank for up to two seconds.
+        if active.id != usageID { usage = nil; usageID = active.id; lastUsageAt = .distantPast }
+        guard Date().timeIntervalSince(lastUsageAt) > 2 else { return }
+        lastUsageAt = Date()
+        let id = active.id
+        Task { @MainActor [weak self] in
+            let found = await Task.detached { SessionHistory.usage(forSession: id) }.value
+            guard let self, self.active?.id == id else { return }           // session moved on
+            self.usage = found
+        }
     }
 
     /// Identifies one particular finish: the session AND the moment it finished.
@@ -231,8 +265,17 @@ final class SessionStore {
         if next == .done { hide(after: 2.0) }
         // Announce the event by popping open on its own — a permission ask stays out long enough to
         // read and click; a finish just flashes its caption alongside the green retract.
-        if next == .blocked { popOpen(for: 10) }
-        else if next == .done { popOpen(for: 2) }
+        if next == .blocked { popOpen(for: 10); playAlert(.blocked) }
+        else if next == .done { popOpen(for: 2); playAlert(.done) }
+    }
+
+    /// A system sound for an attention event — opt-in (`config.soundAlerts`), so silence is the
+    /// default. Reads config per event: these fire rarely and the file is tiny. `blocked` gets an
+    /// alerting tone, `done` a softer completion chime.
+    private func playAlert(_ phase: NotchPhase) {
+        guard NotchConfig.load().soundAlerts == true else { return }
+        let name: NSSound.Name = phase == .blocked ? "Funk" : "Glass"
+        NSSound(named: name)?.play()
     }
 
     /// Auto-open the notch for `seconds`, then retract — unless a newer pop or a phase change has
@@ -251,7 +294,6 @@ final class SessionStore {
     private func setPhase(_ next: NotchPhase) {
         phase = next
         phaseToken &+= 1
-        lastActivity = Date()
         if next != .hidden { notice = nil }
         if next == .hidden { expanded = false }   // never reopen already-expanded on the next run
         if next == .hidden || next == .typing { autoPeek = false }
@@ -330,14 +372,29 @@ final class SessionStore {
     /// is the only signal. SMART polling, not a constant tail: capture only while the session is
     /// QUIET — a dialog can only be sitting there waiting for the user then — never while Claude
     /// works (hooks own that), and back off once the session has been quiet a while.
+    /// How long after a notch-sent command to keep polling fast for its confirmation dialog. A
+    /// confirmation appears within a second; 30s is generous slack.
+    static let confirmationWindow: Double = 30
+
+    /// The capture cadence, as a pure function so the self-test pins it. Fast (1.2s) only when a
+    /// confirmation is expected or one is already on screen; otherwise a lazy 8s — enough to catch a
+    /// dialog typed straight into the terminal without paying ~140ms of AppleScript every couple of
+    /// seconds through every idle stretch.
+    nonisolated static func menuPollInterval(expectingConfirmation: Bool, menuShowing: Bool) -> Double {
+        expectingConfirmation || menuShowing ? 1.2 : 8.0
+    }
+
     private func pollMenus() {
         menuPollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                // ponytail: 1.2s while activity is fresh, 5s after 90s of quiet. Retune here if a
-                // dialog feels slow to surface or the poll feels heavy.
-                let fresh = Date().timeIntervalSince(self.lastActivity) < 90
-                try? await Task.sleep(for: .seconds(fresh ? 1.2 : 5.0))
+                // Fast only when a confirmation is likely (just sent a command, or one is already
+                // showing); slow otherwise, since the capture is a ~140ms AppleScript on iTerm and a
+                // spontaneous terminal-typed dialog can wait a few seconds to surface.
+                let expecting = Date().timeIntervalSince(self.lastCommandAt) < Self.confirmationWindow
+                let interval = Self.menuPollInterval(expectingConfirmation: expecting,
+                                                     menuShowing: self.menu != nil)
+                try? await Task.sleep(for: .seconds(interval))
                 await self.scanForMenu()
             }
         }
@@ -361,6 +418,10 @@ final class SessionStore {
         guard r.canSendKeys else { return }    // capture works exactly where keys do: tmux/iTerm2
         // The capture execs tmux / runs AppleScript — off the main actor, the notch keeps animating.
         let screen = await Task.detached { TerminalBridge.capture(session, route: r) }.value
+        // The active session can switch WHILE the capture is in flight. Acting on this screen now
+        // would pin a menu to the wrong session — and `choose` would then fire a keystroke into a
+        // terminal the user never saw the dialog in. Drop a stale read.
+        guard active?.id == session.id else { return }
         guard let screen else { return }
         if let found = TUIMenu.parse(screen) { menuFound(found) }
         else if menu != nil { menuGone() }
@@ -368,9 +429,11 @@ final class SessionStore {
 
     private func menuFound(_ found: TUIMenu) {
         if found.sameChoice(as: menu) { menu = found; return }   // just the cursor moving
+        let isNew = menu == nil
         menu = found
         setPhase(.blocked)
         popOpen(for: 20)
+        if isNew { playAlert(.blocked) }   // a fresh dialog is an attention event, same as a hook ask
     }
 
     /// The dialog left the screen — answered in the terminal, or cancelled. Fall back to whatever
@@ -418,7 +481,19 @@ final class SessionStore {
 
     func toggleDrawer(_ which: Drawer) {
         if drawer == which { drawer = .none; return }
-        if which == .sessions { recentSessions = SessionHistory.recent() }
+        if which == .sessions {
+            recentSessions = SessionHistory.recent()
+            connectedCost = nil
+            // Cost is a whole-transcript read — do it off the main actor so opening the drawer stays
+            // instant, and drop the result if the session moved on before it lands.
+            if let id = active?.id {
+                Task { @MainActor [weak self] in
+                    let cost = await Task.detached { SessionHistory.cost(forSession: id) }.value
+                    guard let self, self.active?.id == id else { return }
+                    self.connectedCost = cost
+                }
+            }
+        }
         drawer = which
     }
 
@@ -438,6 +513,17 @@ final class SessionStore {
         var config = NotchConfig.load()
         config.terminalApp = bundleID
         config.save()
+    }
+
+    /// Whether a system sound plays on an attention event. Read from config per access — the
+    /// settings drawer is rarely open.
+    var soundAlerts: Bool { NotchConfig.load().soundAlerts == true }
+
+    func setSoundAlerts(_ on: Bool) {
+        var config = NotchConfig.load()
+        config.soundAlerts = on
+        config.save()
+        if on { NSSound(named: "Glass")?.play() }   // a preview, so the toggle isn't a silent guess
     }
 
     // MARK: Model / effort / mode
@@ -504,7 +590,7 @@ final class SessionStore {
 
     private func runCommand(_ command: String, note: String) {
         guard let active, active.hasTTY else { flash("needs a terminal session"); return }
-        lastActivity = Date()   // a command often summons a confirmation — poll fast for it
+        lastCommandAt = Date()   // a command often summons a confirmation — poll fast for it now
         switch TerminalBridge.send(command, to: active, route: route) {
         case .sent:      flash(note)
         case .noTTY:     flash("needs a terminal session")

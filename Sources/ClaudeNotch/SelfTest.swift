@@ -95,6 +95,9 @@ enum SelfTest {
         check("only listed tools are gated",
               NotchConfig(approveTools: ["Bash"]).gates("Bash")
               && !NotchConfig(approveTools: ["Bash"]).gates("Read"))
+        // Sound is an unprompted side effect — it must stay off until explicitly opted into, and a
+        // config file that predates the field (nil) must read as off, not on.
+        check("sound alerts off by default", NotchConfig().soundAlerts != true)
 
         print("session picking")
         func s(_ id: String, _ state: String, _ updated: Double, ask: Ask? = nil) -> Session {
@@ -136,6 +139,24 @@ enum SelfTest {
         check("the blocked shell grows with the message",
               nm.size(for: .blocked, showingButtons: true, messageHeight: 100).height
               == nm.size(for: .blocked, showingButtons: true).height + 100 - nm.captionHeight)
+
+        print("subagent count")
+        // Delegating raises the count; each SubagentStop lowers it; a turn boundary zeroes it so a
+        // missed stop can't leave the badge stuck on.
+        var agents = Session.nextSubagents(0, event: "PreToolUse", tool: "Task")
+        check("a Task delegation counts", agents == 1)
+        agents = Session.nextSubagents(agents, event: "PreToolUse", tool: "Task")
+        check("parallel delegations stack", agents == 2)
+        check("a plain tool doesn't count",
+              Session.nextSubagents(agents, event: "PreToolUse", tool: "Read") == 2)
+        agents = Session.nextSubagents(agents, event: "SubagentStop", tool: nil)
+        check("SubagentStop drops one", agents == 1)
+        check("a stop never goes negative",
+              Session.nextSubagents(0, event: "SubagentStop", tool: nil) == 0)
+        check("a new prompt zeroes a stuck count",
+              Session.nextSubagents(3, event: "UserPromptSubmit", tool: nil) == 0)
+        check("finishing the turn zeroes it",
+              Session.nextSubagents(3, event: "Stop", tool: nil) == 0)
 
         print("live session order")
         // The drawer sorts by who needs a human first — a held approval must never sit below an
@@ -228,6 +249,62 @@ enum SelfTest {
         // A dialog buried under fresh output is no longer live — only the bottom of the screen counts.
         check("a scrolled-away dialog is dead",
               TUIMenu.parse("q\n❯ 1. a\n  2. b\n" + String(repeating: "later output\n", count: 6)) == nil)
+
+        print("token usage")
+        // The current context footprint is the LATEST turn's input side (input + both cache reads),
+        // because every turn resends the whole context. A later turn must win over an earlier one.
+        let transcript = [
+            Substring(#"{"type":"assistant","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":2000,"output_tokens":40}}}"#),
+            Substring(#"{"type":"user","message":{"role":"user","content":"hi"}}"#),
+            Substring(#"{"type":"assistant","message":{"usage":{"input_tokens":9,"cache_read_input_tokens":90000,"cache_creation_input_tokens":10000,"output_tokens":120}}}"#),
+        ]
+        let u = SessionUsage.parse(transcriptLines: transcript)
+        check("reads the latest turn's context", u?.context == 100009)
+        check("keeps the latest output", u?.output == 120)
+        check("percent is against the 200k window", u?.percent == 50)
+        check("a transcript with no usage yields nil",
+              SessionUsage.parse(transcriptLines: [Substring(#"{"type":"user"}"#)]) == nil)
+        // Cache-read heavy turns still count — a resumed session is mostly cache-read, and ignoring
+        // it would read as an almost-empty window when it's actually nearly full.
+        check("never exceeds 100%",
+              SessionUsage(context: 500_000, output: 0).percent == 100)
+        check("the bar never fully empties at low usage",
+              SessionUsage(context: 100, output: 0).fraction < 0.01)
+
+        print("menu poll cadence")
+        // The capture is a ~140ms AppleScript on iTerm (measured), so it may only poll fast when a
+        // confirmation is actually likely — otherwise an idle notch would burn it every couple of
+        // seconds forever.
+        check("fast right after a command",
+              SessionStore.menuPollInterval(expectingConfirmation: true, menuShowing: false) == 1.2)
+        check("fast while a dialog is up",
+              SessionStore.menuPollInterval(expectingConfirmation: false, menuShowing: true) == 1.2)
+        check("lazy when idle with nothing expected",
+              SessionStore.menuPollInterval(expectingConfirmation: false, menuShowing: false) == 8.0)
+
+        print("session cost")
+        // Cost sums every turn priced by THAT turn's model — a session that switches models mustn't
+        // be flat-rated. Two turns: 1M output on Opus ($75) + 1M output on Haiku ($4) = $79.
+        let costLines = [
+            Substring(#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":0,"output_tokens":1000000}}}"#),
+            Substring(#"{"type":"user","message":{"content":"hi"}}"#),
+            Substring(#"{"type":"assistant","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":0,"output_tokens":1000000}}}"#),
+        ]
+        let cost = SessionCost.parse(transcriptLines: costLines)
+        check("output tokens accumulate", cost?.outputTokens == 2_000_000)
+        check("each turn priced by its own model", (cost?.dollars ?? 0) == 79.0)
+        check("no usage yields nil cost",
+              SessionCost.parse(transcriptLines: [Substring(#"{"type":"user"}"#)]) == nil)
+        // Model classification drives the price — a misclassified model would misprice every token.
+        check("opus is premium", Pricing.forModel("claude-opus-4-8") == .premium)
+        check("sonnet is mid",   Pricing.forModel("claude-sonnet-5") == .mid)
+        check("haiku is cheap",  Pricing.forModel("claude-haiku-4-5") == .cheap)
+        check("unknown model falls back to premium (never under-counts)",
+              Pricing.forModel("claude-something-new") == .premium)
+        // Cache reads are ~10× cheaper than fresh input on premium — the split has to be applied,
+        // not lumped, or a mostly-cached session reads as far pricier than it is.
+        check("cache tiers price separately",
+              Pricing.premium.cost(input: 0, output: 0, cacheWrite: 0, cacheRead: 1_000_000) == 1.5)
 
         print("session history")
         // The project folder name is a LOSSY encoding of the cwd — any directory with a hyphen

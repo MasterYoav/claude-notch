@@ -77,6 +77,25 @@ struct Session: Codable, Equatable, Identifiable {
     /// The permission mode to display, falling back for files that predate the field.
     var permissionMode: String { mode ?? "default" }
 
+    /// How many delegated `Task` subagents are running right now. Incremented when Claude delegates,
+    /// decremented on SubagentStop, and reset each turn so a missed stop can't leave it stuck.
+    /// Optional so older files still decode (see `mode`).
+    var subagents: Int?
+
+    var subagentCount: Int { subagents ?? 0 }
+
+    /// Next subagent count after a lifecycle event. Pure so the hook's increment/decrement/reset is
+    /// asserted rather than trusted: a drifting count would mislabel the notch, and a decrement that
+    /// went negative would keep the badge stuck on forever.
+    static func nextSubagents(_ current: Int, event: String, tool: String?) -> Int {
+        switch event {
+        case "PreToolUse" where tool == "Task": return current + 1
+        case "SubagentStop":                    return max(0, current - 1)
+        case "UserPromptSubmit", "Stop":        return 0        // turn boundary — self-heal
+        default:                                 return current
+        }
+    }
+
     var hasTTY: Bool { !tty.isEmpty }
 
     /// A held call is only actionable until the hook times out; past that the hook has already
@@ -198,6 +217,11 @@ struct NotchConfig: Codable, Equatable {
     /// events Claude Code actually emits (e.g. whether a model-switch confirmation fires a hook at
     /// all). Off by default; Optional so older config files still decode (see `Session.mode`).
     var logEvents: Bool?
+
+    /// Play a system sound when a session needs you (blocked) or finishes (done). OFF by default —
+    /// an unprompted noise is exactly the thing to opt into. Optional so older config files still
+    /// decode (see `Session.mode`).
+    var soundAlerts: Bool?
 
     /// After this many unanswered holds the gate switches itself off — see `Hook.gate`.
     static let holdsBeforeGivingUp = 3

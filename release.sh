@@ -17,7 +17,8 @@ case "$TAG" in v*) ;; *) echo "tag should look like v0.1.0" >&2; exit 1;; esac
 command -v gh >/dev/null || { echo "gh CLI required" >&2; exit 1; }
 
 echo "==> Building universal"
-UNIVERSAL=1 ./build.sh >/dev/null
+# The tag is the only place a version number is written down; build.sh stamps it into Info.plist.
+UNIVERSAL=1 VERSION="${TAG#v}" ./build.sh >/dev/null
 ARCHS="$(lipo -archs ClaudeNotch.app/Contents/MacOS/ClaudeNotch)"
 case "$ARCHS" in
   *arm64*x86_64*|*x86_64*arm64*) echo "    $ARCHS" ;;
