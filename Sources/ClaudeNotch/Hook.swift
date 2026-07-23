@@ -139,10 +139,15 @@ enum Hook {
             }
 
         case "SubagentStop":
-            // A delegated subagent finished — the parent resumes, so stay working and drop one from
-            // the count (floored at 0 in nextSubagents so a missed start can't push it negative).
+            // A delegated subagent finished — drop one from the count (floored at 0 in nextSubagents
+            // so a missed start can't push it negative).
             session.subagents = Session.nextSubagents(session.subagentCount, event: event, tool: nil)
-            session.state = "working"
+            // Do NOT force state back to "working". A SubagentStop can arrive AFTER the turn already
+            // ended — Claude Code emits a trailing one a second or two past Stop (seen in events.log:
+            // `Stop` then `SubagentStop`). Forcing "working" there resurrects a finished session to a
+            // stuck orange notch that nothing ever clears. In the normal mid-turn case the state is
+            // already "working" from the subagent's own tool calls, so leaving it untouched is right
+            // in every case: working stays working, blocked stays blocked, done stays done.
 
         case "Stop":
             // A message typed into the notch for a terminal-less session waits here: this is the one
