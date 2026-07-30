@@ -158,6 +158,32 @@ enum SelfTest {
         check("finishing the turn zeroes it",
               Session.nextSubagents(3, event: "Stop", tool: nil) == 0)
 
+        print("session liveness")
+        // A session with no SessionStart (hooks installed mid-session) has pid 0 — nothing to ask the
+        // kernel about. Those were kept unconditionally, so one that died without SessionEnd left a
+        // "working" file that outlived the process AND reboots: a permanently stuck glow. Staleness
+        // is the only signal available, and a live session rewrites its file on every hook event.
+        let nowT = Date().timeIntervalSince1970
+        func unverifiable(_ id: String, agedBy seconds: TimeInterval) -> Session {
+            Session(id: id, state: "working", status: Status(), cwd: "/p", pid: 0, tty: "",
+                    updated: nowT - seconds)
+        }
+        check("a fresh unverifiable session is live",
+              SessionStore.live([unverifiable("fresh", agedBy: 0)], now: nowT).count == 1)
+        check("an unverifiable session still writing is live",
+              SessionStore.live([unverifiable("busy", agedBy: SessionStore.staleAfter / 2)],
+                                now: nowT).count == 1)
+        check("an abandoned unverifiable session is dropped (no immortal stuck glow)",
+              SessionStore.live([unverifiable("ghost", agedBy: SessionStore.staleAfter + 60)],
+                                now: nowT).isEmpty)
+        // Our own pid is unambiguously alive, and must never be aged out — a real pid is
+        // authoritative, so staleness must not apply to it at all.
+        check("a real live pid is kept however old the file is",
+              SessionStore.live([Session(id: "real", state: "working", status: Status(), cwd: "/p",
+                                         pid: getpid(), tty: "",
+                                         updated: nowT - SessionStore.staleAfter * 10)],
+                                now: nowT).count == 1)
+
         print("live session order")
         // The drawer sorts by who needs a human first — a held approval must never sit below an
         // idle session, or the one row that's blocking goes unseen.
