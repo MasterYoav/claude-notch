@@ -145,8 +145,10 @@ enum TerminalBridge {
             return .notFound
         case .tmux(let pane):
             // -l is LITERAL: the text is delivered as typed, so a message containing something like
-            // "C-c" can't be reinterpreted as a key name. Enter is sent separately.
-            guard shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", line]) != nil,
+            // "C-c" can't be reinterpreted as a key name. Enter is sent separately. The `--` is
+            // load-bearing: without it tmux parses a message that starts with "-" (e.g. "--help",
+            // "-v") as its OWN flag and rejects the whole send, so the message silently never arrives.
+            guard shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", "--", line]) != nil,
                   shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "Enter"]) != nil
             else { return .failed("tmux refused the message") }
             return .sent
@@ -297,7 +299,8 @@ enum TerminalBridge {
     static func press(_ key: String, to session: Session, route: Route? = nil) -> SendResult {
         let resolved = route ?? Self.route(for: session)
         if case .tmux(let pane) = resolved {
-            return shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", key]) != nil
+            // `--` so a key that starts with "-" isn't parsed as a tmux flag (see send()).
+            return shell("/usr/bin/env", ["tmux", "send-keys", "-t", pane, "-l", "--", key]) != nil
                 ? .sent : .failed("tmux refused the keystroke")
         }
         return sendKeys(key, to: session, route: resolved)   // iTerm writes it Return-free already
