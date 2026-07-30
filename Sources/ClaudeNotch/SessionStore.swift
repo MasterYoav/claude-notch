@@ -160,9 +160,7 @@ final class SessionStore {
                 return try? JSONDecoder().decode(Session.self, from: data)
             }
 
-        // A session whose process died leaves its file behind (SessionEnd never ran — a crash, a
-        // `kill -9`). Drop those, or a dead run would glow forever.
-        let live = sessions.filter { $0.pid <= 1 || kill($0.pid, 0) == 0 || errno == EPERM }
+        let live = Self.live(sessions, now: Date().timeIntervalSince1970)
         for stale in sessions where !live.contains(stale) {
             try? FileManager.default.removeItem(at: NotchPaths.file(for: stale.id))
         }
@@ -219,6 +217,31 @@ final class SessionStore {
     /// Identifies one particular finish: the session AND the moment it finished.
     private nonisolated static func receipt(_ session: Session) -> String {
         "\(session.id)@\(session.updated)"
+    }
+
+    /// How long an UNVERIFIABLE session may go without a hook writing to it before we call it dead.
+    /// Generous on purpose: it only has to be shorter than "forever", and any live session rewrites
+    /// its file on every single hook event, so real silence this long means the process is gone.
+    nonisolated static let staleAfter: TimeInterval = 2 * 60 * 60
+
+    /// Which session files still describe a running `claude`. A process that died without SessionEnd
+    /// (a crash, a `kill -9`, a force-quit terminal) leaves its file behind, and a dead run would
+    /// glow forever — so this is what stops the notch showing ghosts. Pure and static so the
+    /// self-test asserts the REAL rule rather than a copy of it that can drift.
+    ///
+    /// Two cases, because only one of them can be asked about:
+    ///   · a REAL pid — ask the kernel; that's authoritative. (EPERM still means alive: the process
+    ///     exists, we just don't own it.)
+    ///   · `pid <= 1` — no SessionStart ever ran for this session, which is exactly what happens when
+    ///     the hooks are installed MID-SESSION. There's no pid to ask about, and these used to be
+    ///     kept unconditionally — which made them IMMORTAL. One that then died without SessionEnd
+    ///     left a file saying "working" that outlived the process, the app, and reboots: a notch
+    ///     stuck glowing with nothing left in the world able to clear it. Bound those by staleness.
+    nonisolated static func live(_ sessions: [Session], now: TimeInterval) -> [Session] {
+        sessions.filter { session in
+            guard session.pid > 1 else { return now - session.updated < staleAfter }
+            return kill(session.pid, 0) == 0 || errno == EPERM
+        }
     }
 
     /// Which session the notch speaks for. Pure and static so the self-test asserts the REAL rule
